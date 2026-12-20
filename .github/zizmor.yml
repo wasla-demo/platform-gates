@@ -1,0 +1,8 @@
+# Zizmor configuration for platform-gates.
+#
+# `self-repository` suggests replacing `./.github/workflows/...` with GitHub's
+# newer `$/.github/workflows/...` syntax, which `actionlint 1.7.12` does not
+# parse yet. Keep `./` so both GitHub Actions and actionlint remain happy.
+rules:
+  self-repository:
+    ignore: true
