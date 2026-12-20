@@ -72,6 +72,24 @@ class TestWorkflowHardening(unittest.TestCase):
         image_section = sg.split("\n  image:\n", 1)[1].split("\n  workflows:\n", 1)[0]
         self.assertNotIn("/trivy-cache:ro", image_section)
 
+    def test_examples_never_use_floating_main_or_secrets_inherit(self) -> None:
+        examples_dir = ROOT / "examples"
+        files = sorted(examples_dir.glob("*.yml"))
+        self.assertGreaterEqual(len(files), 3)
+        for ex in files:
+            text = ex.read_text(encoding="utf-8")
+            self.assertNotIn("@main", text, f"{ex.name} must pin a 40-char SHA, not @main")
+            self.assertNotRegex(
+                text,
+                r"^\s*gates_ref:\s*main\b",
+                f"{ex.name} must pin a 40-char SHA in gates_ref, not main",
+            )
+            self.assertNotIn(
+                "secrets: inherit",
+                text,
+                f"{ex.name} must never use secrets: inherit",
+            )
+
 
 class TestCentralEngine(unittest.TestCase):
     def test_pins_check_and_value(self) -> None:

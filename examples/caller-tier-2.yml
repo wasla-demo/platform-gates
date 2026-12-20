@@ -11,9 +11,14 @@ permissions:
   security-events: write
 
 jobs:
-  security:
-    uses: wasla-demo/platform-gates/.github/workflows/tier-2.yml@main
+  tier-2:
+    # Always pin a full 40-char commit SHA (never a floating branch or tag).
+    uses: wasla-demo/platform-gates/.github/workflows/tier-2.yml@090e543d141d368767fb324bb0043d32cb2b2e94
     with:
       gates_repo: wasla-demo/platform-gates
-      gates_ref: main
-    secrets: inherit
+      gates_ref: 090e543d141d368767fb324bb0043d32cb2b2e94
+      policy_path: .gates/security-policy.json
+    # Pass only explicit optional Docker Hub secrets; never inherit all repository secrets.
+    secrets:
+      DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
+      DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
