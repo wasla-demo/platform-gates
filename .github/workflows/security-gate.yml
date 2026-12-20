@@ -494,7 +494,7 @@ jobs:
             --memory 2g --cpus 2 --pids-limit 256 \
             -v "$RUNNER_TEMP/image.tar:/in/image.tar:ro" \
             -v "$PWD/$RESULTS:/out" \
-            -v "$PWD/.trivy-cache:/trivy-cache:ro" \
+            -v "$PWD/.trivy-cache:/trivy-cache" \
             -e HOME=/tmp \
             "$TRIVY_IMAGE" \
             image --input /in/image.tar \
