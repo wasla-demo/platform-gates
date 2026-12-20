@@ -55,6 +55,17 @@ class TestWorkflowHardening(unittest.TestCase):
         self.assertIn("--offline-scan", sg)
         self.assertIn("retrying in", sg)
 
+    def test_no_reserved_docker_cli_env_var_collision(self) -> None:
+        # DOCKER_CONTEXT is reserved by the Docker CLI to select a builder/daemon context;
+        # setting it to "." breaks `docker build` with `ERROR: no builder "." found`.
+        for wf in sorted(WORKFLOWS_DIR.glob("*.yml")):
+            text = wf.read_text(encoding="utf-8")
+            self.assertNotRegex(
+                text,
+                r"^\s*DOCKER_CONTEXT\s*:",
+                f"{wf.name} sets reserved Docker CLI env var DOCKER_CONTEXT",
+            )
+
 
 class TestCentralEngine(unittest.TestCase):
     def test_pins_check_and_value(self) -> None:
