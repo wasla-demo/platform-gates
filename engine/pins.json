@@ -1,0 +1,15 @@
+{
+  "note": "Every digest this gate pins, with the day it was pinned and the day it stops being acceptable. This file is the only place a pinned digest is written: the workflows read the value at run time with `python .gates/pins.py value --name <pin>`, so moving a pin forward is a one-file change and there is no second copy to fall out of step. A pin with no expiry is a pin nobody looks at again: the scanners stay deterministic, and the vulnerability database silently stops seeing the CVEs published after the day it was frozen.",
+  "pins": [
+    {
+      "name": "trivy-db",
+      "image": "public.ecr.aws/aquasecurity/trivy-db",
+      "registry": "ecr-public",
+      "digest": "sha256:c0cb1444c1f9f567dd90affaabe9615b542c52d3b4a301b13ad9e82b3b3ca860",
+      "pinned_on": "2026-12-16",
+      "validity_days": 30,
+      "expires_on": "2027-01-15",
+      "why": "The vulnerability database is data that is fetched, not a ruleset that can be vendored. Pinning it by digest keeps a run reproducible; the expiry keeps it honest."
+    }
+  ]
+}

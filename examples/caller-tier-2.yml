@@ -1,0 +1,19 @@
+name: dark-factory-security
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+  actions: read
+  security-events: write
+
+jobs:
+  security:
+    uses: wasla-demo/platform-gates/.github/workflows/tier-2.yml@main
+    with:
+      gates_repo: wasla-demo/platform-gates
+      gates_ref: main
+    secrets: inherit

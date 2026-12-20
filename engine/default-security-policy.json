@@ -1,0 +1,48 @@
+{
+  "version": 1,
+  "note": "The decision layer's thresholds. This file is part of the gate: changing it needs the gate-change-approved label like any other change under .gates/. Two rules are not reachable from here and are hard-coded in .gates/policy.py: a verified secret blocks, and a CRITICAL vulnerability with a published fix blocks.",
+  "verdict": {
+    "block_at_or_above": "high",
+    "warn_at_or_above": "medium",
+    "os_packages_at_most": "warn"
+  },
+  "actionlint": {
+    "note": "How an actionlint error kind is graded. actionlint reports no severity of its own, so this table is the gate's reading of it: a workflow that does not parse, an expression that cannot be evaluated, or a credential rule that is broken is high, which blocks. Everything else is graded lower so it warns without stopping the merge. An unknown kind takes default.",
+    "default": "medium",
+    "severity": {
+      "syntax-check": "high",
+      "expression": "high",
+      "credentials": "high",
+      "action": "medium",
+      "workflow-call": "medium",
+      "job-needs": "medium",
+      "matrix": "medium",
+      "events": "medium",
+      "env-var": "medium",
+      "id": "medium",
+      "glob": "medium",
+      "runner-label": "medium",
+      "shellcheck": "low",
+      "pyflakes": "low",
+      "deprecated-commands": "low"
+    }
+  },
+  "secrets": {
+    "note": "TruffleHog is the only scanner here that can confirm a credential is live: it takes the candidate and asks the provider. A hit it confirms is a verified secret and blocks, with no suppression possible. A hit nobody confirmed is a candidate: it is reported, and unverified_at_most says what a candidate is worth. warn keeps it visible on the pull request without stopping a merge; block turns every pattern match into a stop, which is stricter but noisier.",
+    "unverified_at_most": "warn"
+  },
+  "mutation": {
+    "note": "The mutation score floor for changed code, as a percentage. Mutation score asks whether the tests would notice a change to the code, so a floor means a change no test can distinguish fails the gate. It lives here, not in the workflow, so raising or lowering it is a change to the gate and needs the gate-change-approved label.",
+    "floor_percent": 60
+  },
+  "suppressions": {
+    "max_days": 90,
+    "reasons": [
+      "false-positive",
+      "test-fixture",
+      "accepted-risk",
+      "not-applicable",
+      "upstream-fix-pending"
+    ]
+  }
+}

@@ -1,0 +1,67 @@
+name: self-check
+
+# Validates platform-gates itself on every PR and push to main.
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+env:
+  ZIZMOR_IMAGE: ghcr.io/zizmorcore/zizmor@sha256:ecd3ffe6158de1322e05a044ed43749bee12b1dccb7e1a7859bc6ac4b2a1c516
+  ACTIONLINT_IMAGE: rhysd/actionlint@sha256:b1934ee5f1c509618f2508e6eb47ee0d3520686341fec936f3b79331f9315667
+
+jobs:
+  engine-tests:
+    name: engine tests & pins check
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Run platform-gates unit tests
+        run: python3 -m unittest discover -s tests -v
+
+      - name: Verify central pinned digests are valid and unexpired
+        run: python3 engine/pins.py --pins-file engine/pins.json --repo-root "$PWD" check
+
+  workflow-audit:
+    name: workflows (zizmor, actionlint)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Audit workflows offline with zizmor + actionlint
+        run: |
+          set -euo pipefail
+          docker run --rm \
+            --network none \
+            --user "$(id -u):$(id -g)" \
+            --cap-drop ALL \
+            --security-opt no-new-privileges \
+            --read-only --tmpfs /tmp:rw,size=64m \
+            --workdir /repo \
+            -v "$PWD:/repo:ro" \
+            -e HOME=/tmp \
+            -e ZIZMOR_OFFLINE=1 \
+            "$ZIZMOR_IMAGE" \
+            --offline .github/workflows
+
+          docker run --rm \
+            --network none \
+            --user "$(id -u):$(id -g)" \
+            --cap-drop ALL \
+            --security-opt no-new-privileges \
+            --read-only --tmpfs /tmp:rw,size=64m \
+            --workdir /repo \
+            -v "$PWD:/repo:ro" \
+            -e HOME=/tmp \
+            "$ACTIONLINT_IMAGE"

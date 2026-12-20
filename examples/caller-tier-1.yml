@@ -1,0 +1,22 @@
+name: dark-factory-security
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  schedule:
+    - cron: "17 3 * * 1"
+
+permissions:
+  contents: read
+  actions: read
+  security-events: write
+
+jobs:
+  security:
+    # Replace @main with a pinned 40-char commit SHA once platform-gates is published.
+    uses: wasla-demo/platform-gates/.github/workflows/tier-1.yml@main
+    with:
+      gates_repo: wasla-demo/platform-gates
+      gates_ref: main
+    secrets: inherit

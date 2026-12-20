@@ -1,0 +1,760 @@
+rules:
+- id: python.lang.security.use-defused-xmlrpc.use-defused-xmlrpc
+  pattern-either:
+  - pattern: import xmlrpclib
+  - pattern: import SimpleXMLRPCServer
+  - pattern: import xmlrpc
+  message: Detected use of xmlrpc. xmlrpc is not inherently safe from vulnerabilities. Use defusedxml.xmlrpc
+    instead.
+  metadata:
+    cwe:
+    - 'CWE-776: Improper Restriction of Recursive Entity References in DTDs (''XML Entity Expansion'')'
+    owasp:
+    - A04:2017 - XML External Entities (XXE)
+    - A05:2021 - Security Misconfiguration
+    - A02:2025 - Security Misconfiguration
+    source-rule-url: https://github.com/PyCQA/bandit/blob/07f84cb5f5e7c1055e6feaa0fe93afa471de0ac3/bandit/blacklists/imports.py#L160
+    references:
+    - https://pypi.org/project/defusedxml/
+    - https://docs.python.org/3/library/xml.html#xml-vulnerabilities
+    category: security
+    technology:
+    - python
+    subcategory:
+    - audit
+    likelihood: LOW
+    impact: MEDIUM
+    confidence: LOW
+    license: Semgrep Rules License v1.0. For more details, visit semgrep.dev/legal/rules-license
+    vulnerability_class:
+    - XML Injection
+    source: https://semgrep.dev/r/python.lang.security.use-defused-xmlrpc.use-defused-xmlrpc
+    shortlink: https://sg.run/weqY
+    semgrep.dev:
+      rule:
+        r_id: 9629
+        rv_id: 1263543
+        rule_id: ZqU5EZ
+        version_id: ZRTKA8z
+        url: https://semgrep.dev/playground/r/ZRTKA8z/python.lang.security.use-defused-xmlrpc.use-defused-xmlrpc
+        origin: community
+        path: python.lang.security.use-defused-xmlrpc.use-defused-xmlrpc
+  severity: ERROR
+  languages:
+  - python
+- id: python.lang.security.audit.dynamic-urllib-use-detected.dynamic-urllib-use-detected
+  patterns:
+  - pattern-not: urllib.$W("...")
+  - pattern-not: urllib.request.$W("...")
+  - pattern-not: $OPENER.$W("...")
+  - pattern-either:
+    - pattern: urllib.urlopen(...)
+    - pattern: urllib.request.urlopen(...)
+    - pattern: urllib.urlretrieve(...)
+    - pattern: urllib.request.urlretrieve(...)
+    - patterns:
+      - pattern-either:
+        - pattern-inside: '$OPENER = urllib.URLopener(...)
+
+            ...
+
+            '
+        - pattern-inside: '$OPENER = urllib.request.URLopener(...)
+
+            ...
+
+            '
+        - pattern-inside: '$OPENER = urllib.FancyURLopener(...)
+
+            ...
+
+            '
+        - pattern-inside: '$OPENER = urllib.request.FancyURLopener(...)
+
+            ...
+
+            '
+      - pattern-either:
+        - pattern: $OPENER.open(...)
+        - pattern: $OPENER.retrieve(...)
+  message: Detected a dynamic value being used with urllib. urllib supports 'file://' schemes, so a dynamic
+    value controlled by a malicious actor may allow them to read arbitrary files. Audit uses of urllib
+    calls to ensure user data cannot control the URLs, or consider using the 'requests' library instead.
+  metadata:
+    cwe:
+    - 'CWE-939: Improper Authorization in Handler for Custom URL Scheme'
+    owasp: A01:2017 - Injection
+    source-rule-url: https://github.com/PyCQA/bandit/blob/b1411bfb43795d3ffd268bef17a839dee954c2b1/bandit/blacklists/calls.py#L163
+    bandit-code: B310
+    asvs:
+      section: 'V5: Validation, Sanitization and Encoding Verification Requirements'
+      control_id: 5.2.4 Dynamic Code Execution Features
+      control_url: https://github.com/OWASP/ASVS/blob/master/4.0/en/0x13-V5-Validation-Sanitization-Encoding.md#v52-sanitization-and-sandboxing-requirements
+      version: '4'
+    category: security
+    technology:
+    - python
+    references:
+    - https://cwe.mitre.org/data/definitions/939.html
+    subcategory:
+    - audit
+    likelihood: LOW
+    impact: LOW
+    confidence: LOW
+    license: Semgrep Rules License v1.0. For more details, visit semgrep.dev/legal/rules-license
+    vulnerability_class:
+    - Improper Authorization
+    source: https://semgrep.dev/r/python.lang.security.audit.dynamic-urllib-use-detected.dynamic-urllib-use-detected
+    shortlink: https://sg.run/dKZZ
+    semgrep.dev:
+      rule:
+        r_id: 9634
+        rv_id: 946340
+        rule_id: 8GUj22
+        version_id: w8TKJbO
+        url: https://semgrep.dev/playground/r/w8TKJbO/python.lang.security.audit.dynamic-urllib-use-detected.dynamic-urllib-use-detected
+        origin: community
+        path: python.lang.security.audit.dynamic-urllib-use-detected.dynamic-urllib-use-detected
+  languages:
+  - python
+  severity: WARNING
+- id: python.lang.security.audit.eval-detected.eval-detected
+  patterns:
+  - pattern-not: eval(f"")
+  - pattern-not: eval("...")
+  - pattern: eval(...)
+  message: Detected the use of eval(). eval() can be dangerous if used to evaluate dynamic content. If
+    this content can be input from outside the program, this may be a code injection vulnerability. Ensure
+    evaluated content is not definable by external sources.
+  metadata:
+    source-rule-url: https://bandit.readthedocs.io/en/latest/blacklists/blacklist_calls.html#b307-eval
+    cwe:
+    - 'CWE-95: Improper Neutralization of Directives in Dynamically Evaluated Code (''Eval Injection'')'
+    owasp:
+    - A03:2021 - Injection
+    - A05:2025 - Injection
+    asvs:
+      section: 'V5: Validation, Sanitization and Encoding Verification Requirements'
+      control_id: 5.2.4 Dyanmic Code Execution Features
+      control_url: https://github.com/OWASP/ASVS/blob/master/4.0/en/0x13-V5-Validation-Sanitization-Encoding.md#v52-sanitization-and-sandboxing-requirements
+      version: '4'
+    category: security
+    technology:
+    - python
+    references:
+    - https://owasp.org/Top10/A03_2021-Injection
+    subcategory:
+    - audit
+    likelihood: LOW
+    impact: HIGH
+    confidence: LOW
+    license: Semgrep Rules License v1.0. For more details, visit semgrep.dev/legal/rules-license
+    vulnerability_class:
+    - Code Injection
+    source: https://semgrep.dev/r/python.lang.security.audit.eval-detected.eval-detected
+    shortlink: https://sg.run/ZvrD
+    semgrep.dev:
+      rule:
+        r_id: 9635
+        rv_id: 1263477
+        rule_id: gxU149
+        version_id: bZT537Q
+        url: https://semgrep.dev/playground/r/bZT537Q/python.lang.security.audit.eval-detected.eval-detected
+        origin: community
+        path: python.lang.security.audit.eval-detected.eval-detected
+  languages:
+  - python
+  severity: WARNING
+- id: python.lang.security.audit.exec-detected.exec-detected
+  patterns:
+  - pattern-not: exec("...")
+  - pattern: exec(...)
+  message: Detected the use of exec(). exec() can be dangerous if used to evaluate dynamic content. If
+    this content can be input from outside the program, this may be a code injection vulnerability. Ensure
+    evaluated content is not definable by external sources.
+  metadata:
+    source-rule-url: https://bandit.readthedocs.io/en/latest/plugins/b102_exec_used.html
+    cwe:
+    - 'CWE-95: Improper Neutralization of Directives in Dynamically Evaluated Code (''Eval Injection'')'
+    owasp:
+    - A03:2021 - Injection
+    - A05:2025 - Injection
+    asvs:
+      section: 'V5: Validation, Sanitization and Encoding Verification Requirements'
+      control_id: 5.2.4 Dyanmic Code Execution Features
+      control_url: https://github.com/OWASP/ASVS/blob/master/4.0/en/0x13-V5-Validation-Sanitization-Encoding.md#v52-sanitization-and-sandboxing-requirements
+      version: '4'
+    category: security
+    technology:
+    - python
+    references:
+    - https://owasp.org/Top10/A03_2021-Injection
+    subcategory:
+    - audit
+    likelihood: LOW
+    impact: HIGH
+    confidence: LOW
+    license: Semgrep Rules License v1.0. For more details, visit semgrep.dev/legal/rules-license
+    vulnerability_class:
+    - Code Injection
+    source: https://semgrep.dev/r/python.lang.security.audit.exec-detected.exec-detected
+    shortlink: https://sg.run/ndRX
+    semgrep.dev:
+      rule:
+        r_id: 9636
+        rv_id: 1263478
+        rule_id: QrUzKv
+        version_id: NdTzyKJ
+        url: https://semgrep.dev/playground/r/NdTzyKJ/python.lang.security.audit.exec-detected.exec-detected
+        origin: community
+        path: python.lang.security.audit.exec-detected.exec-detected
+  languages:
+  - python
+  severity: WARNING
+- id: python.lang.security.audit.hardcoded-password-default-argument.hardcoded-password-default-argument
+  message: Hardcoded password is used as a default argument to '$FUNC'. This could be dangerous if a real
+    password is not supplied.
+  languages:
+  - python
+  severity: WARNING
+  patterns:
+  - pattern: "def $FUNC(..., password=\"...\", ...):\n  ...\n"
+  - pattern-not: "def $FUNC(..., password=\"\", ...):\n  ...\n"
+  metadata:
+    cwe:
+    - 'CWE-798: Use of Hard-coded Credentials'
+    category: security
+    technology:
+    - python
+    owasp:
+    - A07:2021 - Identification and Authentication Failures
+    - A07:2025 - Authentication Failures
+    references:
+    - https://owasp.org/Top10/A07_2021-Identification_and_Authentication_Failures
+    cwe2022-top25: true
+    cwe2021-top25: true
+    subcategory:
+    - audit
+    likelihood: LOW
+    impact: MEDIUM
+    confidence: LOW
+    license: Semgrep Rules License v1.0. For more details, visit semgrep.dev/legal/rules-license
+    vulnerability_class:
+    - Hard-coded Secrets
+    source: https://semgrep.dev/r/python.lang.security.audit.hardcoded-password-default-argument.hardcoded-password-default-argument
+    shortlink: https://sg.run/Lw9r
+    semgrep.dev:
+      rule:
+        r_id: 9639
+        rv_id: 1263480
+        rule_id: PeUZAW
+        version_id: w8TRoP0
+        url: https://semgrep.dev/playground/r/w8TRoP0/python.lang.security.audit.hardcoded-password-default-argument.hardcoded-password-default-argument
+        origin: community
+        path: python.lang.security.audit.hardcoded-password-default-argument.hardcoded-password-default-argument
+- id: python.lang.security.audit.subprocess-shell-true.subprocess-shell-true
+  patterns:
+  - pattern: subprocess.$FUNC(..., shell=$TRUE, ...)
+  - metavariable-pattern:
+      metavariable: $TRUE
+      pattern: "True \n"
+  - pattern-not: subprocess.$FUNC("...", shell=True, ...)
+  - focus-metavariable: $TRUE
+  message: Found 'subprocess' function '$FUNC' with 'shell=True'. This is dangerous because this call
+    will spawn the command using a shell process. Doing so propagates current shell settings and variables,
+    which makes it much easier for a malicious actor to execute commands. Use 'shell=False' instead.
+  fix: 'False
+
+    '
+  metadata:
+    source-rule-url: https://bandit.readthedocs.io/en/latest/plugins/b602_subprocess_popen_with_shell_equals_true.html
+    owasp:
+    - A01:2017 - Injection
+    - A03:2021 - Injection
+    - A05:2025 - Injection
+    cwe:
+    - 'CWE-78: Improper Neutralization of Special Elements used in an OS Command (''OS Command Injection'')'
+    references:
+    - https://stackoverflow.com/questions/3172470/actual-meaning-of-shell-true-in-subprocess
+    - https://docs.python.org/3/library/subprocess.html
+    category: security
+    technology:
+    - python
+    cwe2022-top25: true
+    cwe2021-top25: true
+    subcategory:
+    - secure default
+    likelihood: HIGH
+    impact: LOW
+    confidence: MEDIUM
+    license: Semgrep Rules License v1.0. For more details, visit semgrep.dev/legal/rules-license
+    vulnerability_class:
+    - Command Injection
+    source: https://semgrep.dev/r/python.lang.security.audit.subprocess-shell-true.subprocess-shell-true
+    shortlink: https://sg.run/J92w
+    semgrep.dev:
+      rule:
+        r_id: 9646
+        rv_id: 1263518
+        rule_id: DbUpz2
+        version_id: 0bTKzDK
+        url: https://semgrep.dev/playground/r/0bTKzDK/python.lang.security.audit.subprocess-shell-true.subprocess-shell-true
+        origin: community
+        path: python.lang.security.audit.subprocess-shell-true.subprocess-shell-true
+  languages:
+  - python
+  severity: ERROR
+- id: yaml.github-actions.security.run-shell-injection.run-shell-injection
+  languages:
+  - yaml
+  message: 'Using variable interpolation `${{...}}` with `github` context data in a `run:` step could
+    allow an attacker to inject their own code into the runner. This would allow them to steal secrets
+    and code. `github` context data can have arbitrary user input and should be treated as untrusted.
+    Instead, use an intermediate environment variable with `env:` to store the data and use the environment
+    variable in the `run:` script. Be sure to use double-quotes the environment variable, like this: "$ENVVAR".'
+  metadata:
+    category: security
+    cwe:
+    - 'CWE-78: Improper Neutralization of Special Elements used in an OS Command (''OS Command Injection'')'
+    owasp:
+    - A01:2017 - Injection
+    - A03:2021 - Injection
+    - A05:2025 - Injection
+    references:
+    - https://docs.github.com/en/actions/learn-github-actions/security-hardening-for-github-actions#understanding-the-risk-of-script-injections
+    - https://securitylab.github.com/research/github-actions-untrusted-input/
+    technology:
+    - github-actions
+    cwe2022-top25: true
+    cwe2021-top25: true
+    subcategory:
+    - vuln
+    likelihood: HIGH
+    impact: HIGH
+    confidence: HIGH
+    license: Semgrep Rules License v1.0. For more details, visit semgrep.dev/legal/rules-license
+    vulnerability_class:
+    - Command Injection
+    source: https://semgrep.dev/r/yaml.github-actions.security.run-shell-injection.run-shell-injection
+    shortlink: https://sg.run/pkzk
+    semgrep.dev:
+      rule:
+        r_id: 13162
+        rv_id: 1501844
+        rule_id: v8UjQj
+        version_id: vdTowy6
+        url: https://semgrep.dev/playground/r/vdTowy6/yaml.github-actions.security.run-shell-injection.run-shell-injection
+        origin: community
+        path: yaml.github-actions.security.run-shell-injection.run-shell-injection
+  patterns:
+  - pattern-inside: 'steps: [...]'
+  - pattern-inside: "- run: ...\n  ...\n"
+  - pattern: 'run: $SHELL'
+  - metavariable-pattern:
+      language: generic
+      metavariable: $SHELL
+      patterns:
+      - pattern-either:
+        - pattern: ${{ ... github.event.issue.title ... }}
+        - pattern: ${{ ... github.event.issue.body ... }}
+        - pattern: ${{ ... github.event.pull_request.title ... }}
+        - pattern: ${{ ... github.event.pull_request.body ... }}
+        - pattern: ${{ ... github.event.comment.body ... }}
+        - pattern: ${{ ... github.event.review.body ... }}
+        - pattern: ${{ ... github.event.review_comment.body ... }}
+        - pattern: ${{ ... github.event.pages ... .page_name ... }}
+        - pattern: ${{ ... github.event.head_commit.message ... }}
+        - pattern: ${{ ... github.event.head_commit.author.email ... }}
+        - pattern: ${{ ... github.event.head_commit.author.name ... }}
+        - pattern: ${{ ... github.event.commits ... .author.email ... }}
+        - pattern: ${{ ... github.event.commits ... .author.name ... }}
+        - pattern: ${{ ... github.event.commits ... .message ... }}
+        - pattern: ${{ ... github.event.pull_request.head.ref ... }}
+        - pattern: ${{ ... github.event.pull_request.head.label ... }}
+        - pattern: ${{ ... github.event.pull_request.head.repo.default_branch ... }}
+        - pattern: ${{ ... github.ref ... }}
+        - pattern: ${{ ... github.base_ref ... }}
+        - pattern: ${{ ... github.head_ref ... }}
+        - pattern: ${{ ... github.ref_name ... }}
+        - pattern: ${{ ... github.event.inputs ... }}
+        - pattern: ${{ ... github.event.discussion.title ... }}
+        - pattern: ${{ ... github.event.discussion.body ... }}
+        - pattern: ${{ ... github.event.workflow_run.head_branch ... }}
+        - pattern: ${{ ... github.event.workflow_run.head_commit.message ... }}
+        - pattern: ${{ ... github.event.milestone.title ... }}
+        - pattern: ${{ ... github.event.milestone.description ... }}
+        - pattern: ${{ ... github.event.project_card.note ... }}
+        - pattern: ${{ ... github.event.project.name ... }}
+        - pattern: ${{ ... github.event.project_column.name ... }}
+        - pattern: ${{ ... github.event.release.name ... }}
+        - pattern: ${{ ... github.event.release.body ... }}
+        - pattern: ${{ ... github.event.deployment.ref ... }}
+        - pattern: ${{ ... inputs ... }}
+      - pattern-not: ${{ ... github.event.issue.title && ... }}
+      - pattern-not: ${{ ... github.event.issue.body && ... }}
+      - pattern-not: ${{ ... github.event.pull_request.title && ... }}
+      - pattern-not: ${{ ... github.event.pull_request.body && ... }}
+      - pattern-not: ${{ ... github.event.comment.body && ... }}
+      - pattern-not: ${{ ... github.event.review.body && ... }}
+      - pattern-not: ${{ ... github.event.review_comment.body && ... }}
+      - pattern-not: ${{ ... github.event.pages ... .page_name && ... }}
+      - pattern-not: ${{ ... github.event.head_commit.message && ... }}
+      - pattern-not: ${{ ... github.event.head_commit.author.email && ... }}
+      - pattern-not: ${{ ... github.event.head_commit.author.name && ... }}
+      - pattern-not: ${{ ... github.event.commits ... .author.email && ... }}
+      - pattern-not: ${{ ... github.event.commits ... .author.name && ... }}
+      - pattern-not: ${{ ... github.event.commits ... .message && ... }}
+      - pattern-not: ${{ ... github.event.pull_request.head.ref && ... }}
+      - pattern-not: ${{ ... github.event.pull_request.head.label && ... }}
+      - pattern-not: ${{ ... github.event.pull_request.head.repo.default_branch && ... }}
+      - pattern-not: ${{ ... github.event.workflow_run.head_commit.message && ... }}
+      - pattern-not: ${{ ... github.ref && ... }}
+      - pattern-not: ${{ ... github.base_ref && ... }}
+      - pattern-not: ${{ ... github.head_ref && ... }}
+      - pattern-not: ${{ ... github.ref_name && ... }}
+      - pattern-not: ${{ ... github.event.inputs && ... }}
+      - pattern-not: ${{ ... github.event.discussion.title && ... }}
+      - pattern-not: ${{ ... github.event.discussion.body && ... }}
+      - pattern-not: ${{ ... github.event.workflow_run.head_branch && ... }}
+      - pattern-not: ${{ ... github.event.milestone.title && ... }}
+      - pattern-not: ${{ ... github.event.milestone.description && ... }}
+      - pattern-not: ${{ ... github.event.project_card.note && ... }}
+      - pattern-not: ${{ ... github.event.project.name && ... }}
+      - pattern-not: ${{ ... github.event.project_column.name && ... }}
+      - pattern-not: ${{ ... github.event.release.name && ... }}
+      - pattern-not: ${{ ... github.event.release.body && ... }}
+      - pattern-not: ${{ ... github.event.deployment.ref && ... }}
+  severity: ERROR
+- id: python.lang.security.audit.insecure-file-permissions.insecure-file-permissions
+  languages:
+  - python
+  severity: WARNING
+  metadata:
+    category: security
+    owasp:
+    - A01:2021 - Broken Access Control
+    - A01:2025 - Broken Access Control
+    cwe:
+    - 'CWE-276: Incorrect Default Permissions'
+    technology:
+    - python
+    references:
+    - https://owasp.org/Top10/A01_2021-Broken_Access_Control
+    cwe2022-top25: true
+    cwe2021-top25: true
+    subcategory:
+    - vuln
+    likelihood: LOW
+    impact: MEDIUM
+    confidence: MEDIUM
+    license: Semgrep Rules License v1.0. For more details, visit semgrep.dev/legal/rules-license
+    vulnerability_class:
+    - Improper Authorization
+    source: https://semgrep.dev/r/python.lang.security.audit.insecure-file-permissions.insecure-file-permissions
+    shortlink: https://sg.run/AXY4
+    semgrep.dev:
+      rule:
+        r_id: 13594
+        rv_id: 1263482
+        rule_id: zdUYqR
+        version_id: O9Tpxqr
+        url: https://semgrep.dev/playground/r/O9Tpxqr/python.lang.security.audit.insecure-file-permissions.insecure-file-permissions
+        origin: community
+        path: python.lang.security.audit.insecure-file-permissions.insecure-file-permissions
+  message: These permissions `$BITS` are widely permissive and grant access to more people than may be
+    necessary. A good default is `0o644` which gives read and write access to yourself and read access
+    to everyone else.
+  patterns:
+  - pattern-inside: os.$METHOD(...)
+  - metavariable-pattern:
+      metavariable: $METHOD
+      patterns:
+      - pattern-either:
+        - pattern: chmod
+        - pattern: lchmod
+        - pattern: fchmod
+  - pattern-either:
+    - patterns:
+      - pattern: os.$METHOD($FILE, $BITS, ...)
+      - metavariable-comparison:
+          metavariable: $BITS
+          comparison: $BITS >= 0o650 and $BITS < 0o100000
+    - patterns:
+      - pattern: os.$METHOD($FILE, $BITS)
+      - metavariable-comparison:
+          metavariable: $BITS
+          comparison: $BITS >= 0o100650
+    - patterns:
+      - pattern: os.$METHOD($FILE, $BITS, ...)
+      - metavariable-pattern:
+          metavariable: $BITS
+          patterns:
+          - pattern-either:
+            - pattern: <... stat.S_IWGRP ...>
+            - pattern: <... stat.S_IXGRP ...>
+            - pattern: <... stat.S_IWOTH ...>
+            - pattern: <... stat.S_IXOTH ...>
+            - pattern: <... stat.S_IRWXO ...>
+            - pattern: <... stat.S_IRWXG ...>
+    - patterns:
+      - pattern: os.$METHOD($FILE, $EXPR | $MOD, ...)
+      - metavariable-comparison:
+          metavariable: $MOD
+          comparison: $MOD == 0o111
+- id: dockerfile.security.missing-user.missing-user
+  patterns:
+  - pattern: 'CMD $...VARS
+
+      '
+  - pattern-not-inside: 'USER $USER
+
+      ...
+
+      '
+  - pattern-not-inside: 'HEALTHCHECK ... CMD ...
+
+      '
+  fix: 'USER non-root
+
+    CMD $...VARS
+
+    '
+  message: By not specifying a USER, a program in the container may run as 'root'. This is a security
+    hazard. If an attacker can control a process running as root, they may have control over the container.
+    Ensure that the last USER in a Dockerfile is a USER other than 'root'.
+  severity: ERROR
+  languages:
+  - dockerfile
+  metadata:
+    cwe:
+    - 'CWE-250: Execution with Unnecessary Privileges'
+    category: security
+    technology:
+    - dockerfile
+    confidence: MEDIUM
+    owasp:
+    - A04:2021 - Insecure Design
+    - A06:2025 - Insecure Design
+    references:
+    - https://owasp.org/Top10/A04_2021-Insecure_Design
+    subcategory:
+    - audit
+    likelihood: LOW
+    impact: MEDIUM
+    license: Semgrep Rules License v1.0. For more details, visit semgrep.dev/legal/rules-license
+    vulnerability_class:
+    - Improper Authorization
+    source: https://semgrep.dev/r/dockerfile.security.missing-user.missing-user
+    shortlink: https://sg.run/Gbvn
+    semgrep.dev:
+      rule:
+        r_id: 20148
+        rv_id: 1262660
+        rule_id: AbUN06
+        version_id: zyTb2n2
+        url: https://semgrep.dev/playground/r/zyTb2n2/dockerfile.security.missing-user.missing-user
+        origin: community
+        path: dockerfile.security.missing-user.missing-user
+- id: yaml.github-actions.security.workflow-run-target-code-checkout.workflow-run-target-code-checkout
+  languages:
+  - yaml
+  message: This GitHub Actions workflow file uses `workflow_run` and checks out code from the incoming
+    pull request. When using `workflow_run`, the Action runs in the context of the target repository,
+    which includes access to all repository secrets. Normally, this is safe because the Action only runs
+    code from the target repository, not the incoming PR. However, by checking out the incoming PR code,
+    you're now using the incoming code for the rest of the action. You may be inadvertently executing
+    arbitrary code from the incoming PR with access to repository secrets, which would let an attacker
+    steal repository secrets. This normally happens by running build scripts (e.g., `npm build` and `make`)
+    or dependency installation scripts (e.g., `python setup.py install`). Audit your workflow file to
+    make sure no code from the incoming PR is executed. Please see https://securitylab.github.com/research/github-actions-preventing-pwn-requests/
+    for additional mitigations.
+  metadata:
+    category: security
+    owasp: A01:2017 - Injection
+    cwe: 'CWE-913: Improper Control of Dynamically-Managed Code Resources'
+    likelihood: MEDIUM
+    impact: MEDIUM
+    confidence: MEDIUM
+    subcategory:
+    - vuln
+    references:
+    - https://securitylab.github.com/research/github-actions-preventing-pwn-requests/
+    - https://github.com/justinsteven/advisories/blob/master/2021_github_actions_checkspelling_token_leak_via_advice_symlink.md
+    - https://www.legitsecurity.com/blog/github-privilege-escalation-vulnerability
+    technology:
+    - github-actions
+    license: Semgrep Rules License v1.0. For more details, visit semgrep.dev/legal/rules-license
+    vulnerability_class:
+    - Code Injection
+    source: https://semgrep.dev/r/yaml.github-actions.security.workflow-run-target-code-checkout.workflow-run-target-code-checkout
+    shortlink: https://sg.run/A0p6
+    semgrep.dev:
+      rule:
+        r_id: 35494
+        rv_id: 947046
+        rule_id: 4bU8E4
+        version_id: kbTYRwl
+        url: https://semgrep.dev/playground/r/kbTYRwl/yaml.github-actions.security.workflow-run-target-code-checkout.workflow-run-target-code-checkout
+        origin: community
+        path: yaml.github-actions.security.workflow-run-target-code-checkout.workflow-run-target-code-checkout
+  patterns:
+  - pattern-inside: "on:\n  ...\n  workflow_run: ...\n  ...\n...\n"
+  - pattern-inside: "jobs:\n  ...\n  $JOBNAME:\n    ...\n    steps:\n      ...\n"
+  - pattern: "...\nuses: \"$ACTION\"\nwith:\n  ...\n  ref: $EXPR\n"
+  - metavariable-regex:
+      metavariable: $ACTION
+      regex: actions/checkout@.*
+  - metavariable-pattern:
+      language: generic
+      metavariable: $EXPR
+      patterns:
+      - pattern: ${{ github.event.workflow_run ... }}
+  severity: WARNING
+- id: dockerfile.security.missing-user-entrypoint.missing-user-entrypoint
+  patterns:
+  - pattern: 'ENTRYPOINT $...VARS
+
+      '
+  - pattern-not-inside: 'USER $USER
+
+      ...
+
+      '
+  fix: 'USER non-root
+
+    ENTRYPOINT $...VARS
+
+    '
+  message: By not specifying a USER, a program in the container may run as 'root'. This is a security
+    hazard. If an attacker can control a process running as root, they may have control over the container.
+    Ensure that the last USER in a Dockerfile is a USER other than 'root'.
+  severity: ERROR
+  languages:
+  - dockerfile
+  metadata:
+    cwe:
+    - 'CWE-269: Improper Privilege Management'
+    category: security
+    technology:
+    - dockerfile
+    confidence: MEDIUM
+    owasp:
+    - A04:2021 - Insecure Design
+    - A06:2025 - Insecure Design
+    references:
+    - https://owasp.org/Top10/A04_2021-Insecure_Design
+    subcategory:
+    - audit
+    likelihood: LOW
+    impact: MEDIUM
+    license: Semgrep Rules License v1.0. For more details, visit semgrep.dev/legal/rules-license
+    vulnerability_class:
+    - Improper Authorization
+    source: https://semgrep.dev/r/dockerfile.security.missing-user-entrypoint.missing-user-entrypoint
+    shortlink: https://sg.run/k281
+    semgrep.dev:
+      rule:
+        r_id: 47272
+        rv_id: 1262659
+        rule_id: ReUW9E
+        version_id: o5TbD21
+        url: https://semgrep.dev/playground/r/o5TbD21/dockerfile.security.missing-user-entrypoint.missing-user-entrypoint
+        origin: community
+        path: dockerfile.security.missing-user-entrypoint.missing-user-entrypoint
+- id: python.lang.security.use-defused-xml-parse.use-defused-xml-parse
+  metadata:
+    owasp:
+    - A04:2017 - XML External Entities (XXE)
+    - A05:2021 - Security Misconfiguration
+    - A02:2025 - Security Misconfiguration
+    cwe:
+    - 'CWE-611: Improper Restriction of XML External Entity Reference'
+    references:
+    - https://docs.python.org/3/library/xml.html
+    - https://github.com/tiran/defusedxml
+    - https://owasp.org/www-community/vulnerabilities/XML_External_Entity_(XXE)_Processing
+    category: security
+    technology:
+    - python
+    cwe2022-top25: true
+    cwe2021-top25: true
+    subcategory:
+    - vuln
+    likelihood: LOW
+    impact: MEDIUM
+    confidence: MEDIUM
+    license: Semgrep Rules License v1.0. For more details, visit semgrep.dev/legal/rules-license
+    vulnerability_class:
+    - XML Injection
+    source: https://semgrep.dev/r/python.lang.security.use-defused-xml-parse.use-defused-xml-parse
+    shortlink: https://sg.run/n3jG
+    semgrep.dev:
+      rule:
+        r_id: 72436
+        rv_id: 1263541
+        rule_id: X5Uqnx
+        version_id: vdT06ER
+        url: https://semgrep.dev/playground/r/vdT06ER/python.lang.security.use-defused-xml-parse.use-defused-xml-parse
+        origin: community
+        path: python.lang.security.use-defused-xml-parse.use-defused-xml-parse
+  message: The native Python `xml` library is vulnerable to XML External Entity (XXE) attacks.  These
+    attacks can leak confidential data and "XML bombs" can cause denial of service. Do not use this library
+    to parse untrusted input. Instead  the Python documentation recommends using `defusedxml`.
+  languages:
+  - python
+  severity: ERROR
+  patterns:
+  - pattern: xml.etree.ElementTree.parse($...ARGS)
+  - pattern-not: xml.etree.ElementTree.parse("...")
+  fix: defusedxml.etree.ElementTree.parse($...ARGS)
+- id: yaml.github-actions.security.github-actions-mutable-action-tag.github-actions-mutable-action-tag
+  message: 'GitHub Actions step uses a mutable tag or branch reference. Tags and branch names can be silently
+    repointed by the action owner, enabling supply-chain attacks — as seen in the trivy-action and kics-github-action
+    compromises. Pin the reference to a full 40-character commit SHA instead, e.g. `uses: actions/checkout@8ade135a41bc03ea155e62e844d188df1ea18608`.'
+  severity: WARNING
+  languages:
+  - yaml
+  metadata:
+    category: security
+    cwe:
+    - 'CWE-1357: Reliance on Insufficiently Trustworthy Component'
+    - 'CWE-353: Missing Support for Integrity Check'
+    owasp:
+    - A08:2021 - Software and Data Integrity Failures
+    - A08:2025 - Software and Data Integrity Failures
+    references:
+    - https://docs.github.com/en/actions/security-guides/security-hardening-for-github-actions#using-third-party-actions
+    technology:
+    - github-actions
+    subcategory:
+    - vuln
+    likelihood: MEDIUM
+    impact: HIGH
+    confidence: HIGH
+    license: Semgrep Rules License v1.0. For more details, visit semgrep.dev/legal/rules-license
+    vulnerability_class:
+    - Cryptographic Issues
+    - Other
+    source: https://semgrep.dev/r/yaml.github-actions.security.github-actions-mutable-action-tag.github-actions-mutable-action-tag
+    shortlink: https://sg.run/2LgAL
+    semgrep.dev:
+      rule:
+        r_id: 288863
+        rv_id: 1413422
+        rule_id: GdUxYDx
+        version_id: xyTRDAd
+        url: https://semgrep.dev/playground/r/xyTRDAd/yaml.github-actions.security.github-actions-mutable-action-tag.github-actions-mutable-action-tag
+        origin: community
+        path: yaml.github-actions.security.github-actions-mutable-action-tag.github-actions-mutable-action-tag
+  patterns:
+  - pattern-inside: '{steps: ...}'
+  - pattern: 'uses: "$ACTION"
+
+      '
+  - metavariable-pattern:
+      metavariable: $ACTION
+      language: generic
+      patterns:
+      - pattern-not-regex: ^\./
+      - pattern-not-regex: ^docker://
+      - pattern-not-regex: '@[0-9a-f]{40}(\s|$)'

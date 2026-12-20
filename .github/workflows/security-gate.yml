@@ -1,0 +1,777 @@
+name: security-gate
+
+# Central reusable Dark Factory Security Gate (workflow_call).
+#
+# Key guarantees:
+#   * Every action is pinned by commit SHA and every scanner image by digest.
+#   * The decision engine (engine/policy.py) is always checked out from THIS
+#     locked central repository, never from the untrusted caller PR.
+#   * Trivy's pinned vulnerability DB is cached in GitHub Actions cache keyed
+#     by its exact immutable SHA-256 digest and reused between JSON and SARIF
+#     runs (with retry/backoff on cold miss), eliminating AWS Public ECR
+#     TOOMANYREQUESTS flakes while keeping 100% digest reproducibility.
+#   * Fail-closed: policy refuses to decide unless every enabled scanner job
+#     succeeded and produced valid output.
+
+on:
+  workflow_call:
+    inputs:
+      gates_repo:
+        description: "Repository holding platform-gates (owner/repo)"
+        type: string
+        required: true
+      gates_ref:
+        description: "Commit SHA, tag, or branch of platform-gates to load engine/ from"
+        type: string
+        required: false
+        default: main
+      run_code:
+        description: "Run Semgrep static code analysis"
+        type: boolean
+        required: false
+        default: true
+      run_deps:
+        description: "Run Trivy filesystem dependency & misconfig scan"
+        type: boolean
+        required: false
+        default: true
+      run_image:
+        description: "Build Docker image and run Trivy image layer scan"
+        type: boolean
+        required: false
+        default: true
+      publish_sarif:
+        description: "Upload SARIF reports to GitHub Security tab"
+        type: boolean
+        required: false
+        default: true
+      policy_path:
+        description: "Optional caller override path for security-policy.json"
+        type: string
+        required: false
+        default: .gates/security-policy.json
+      suppressions_path:
+        description: "Optional caller override path for suppressions.json"
+        type: string
+        required: false
+        default: .gates/suppressions.json
+      pins_path:
+        description: "Optional caller override path for pins.json"
+        type: string
+        required: false
+        default: .gates/pins.json
+      semgrep_rules_path:
+        description: "Optional caller override path for Semgrep rules"
+        type: string
+        required: false
+        default: .semgrep/pinned-rules.yml
+      dockerfile_path:
+        description: "Path to Dockerfile when run_image is true"
+        type: string
+        required: false
+        default: Dockerfile
+      docker_context:
+        description: "Docker build context when run_image is true"
+        type: string
+        required: false
+        default: .
+    secrets:
+      DOCKERHUB_USERNAME:
+        required: false
+      DOCKERHUB_TOKEN:
+        required: false
+
+permissions:
+  contents: read
+
+env:
+  GITLEAKS_IMAGE: ghcr.io/gitleaks/gitleaks@sha256:c00b6bd0aeb3071cbcb79009cb16a60dd9e0a7c60e2be9ab65d25e6bc8abbb7f
+  SEMGREP_IMAGE: semgrep/semgrep@sha256:2408c330d17e5454690bb878ecbe48161ca20dca131c763128f0dc4b01e27d40
+  TRIVY_IMAGE: aquasec/trivy@sha256:6c905f47039ccead7e05e9c452b9a880e02d5a410d7eb6b70fa71fd9f7f54a36
+  TRUFFLEHOG_IMAGE: trufflesecurity/trufflehog@sha256:9c7a8325d43a4af2960d3f21d61a08981d8a1bf0542e007efa2e47097e386452
+  ZIZMOR_IMAGE: ghcr.io/zizmorcore/zizmor@sha256:ecd3ffe6158de1322e05a044ed43749bee12b1dccb7e1a7859bc6ac4b2a1c516
+  ACTIONLINT_IMAGE: rhysd/actionlint@sha256:b1934ee5f1c509618f2508e6eb47ee0d3520686341fec936f3b79331f9315667
+  RESULTS: security-results
+
+jobs:
+  secrets:
+    name: secrets (gitleaks)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+
+      - name: Log in to Docker Hub when configured
+        env:
+          DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
+          DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          if [ -n "${DOCKERHUB_TOKEN:-}" ]; then
+            printf '%s' "$DOCKERHUB_TOKEN" | docker login --username "$DOCKERHUB_USERNAME" --password-stdin
+          fi
+
+      - name: Scan git history offline (JSON + SARIF)
+        run: |
+          set -euo pipefail
+          mkdir -p "$RESULTS"
+          for fmt_ext in json:json sarif:sarif; do
+            fmt="${fmt_ext%%:*}"
+            ext="${fmt_ext#*:}"
+            docker run --rm \
+              --network none \
+              --user "$(id -u):$(id -g)" \
+              --cap-drop ALL \
+              --security-opt no-new-privileges \
+              --memory 1g --cpus 2 --pids-limit 256 \
+              --read-only --tmpfs /tmp:rw,size=64m \
+              -v "$PWD:/repo:ro" \
+              -v "$PWD/$RESULTS:/out" \
+              -e HOME=/tmp \
+              "$GITLEAKS_IMAGE" \
+              git /repo --redact --exit-code 0 --report-format "$fmt" --report-path "/out/gitleaks.$ext"
+          done
+
+      - name: Upload gitleaks artifacts
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: scan-secrets
+          path: security-results/gitleaks.*
+          if-no-files-found: warn
+
+  secrets-verified:
+    name: secrets-verified (trufflehog)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Log in to Docker Hub when configured
+        env:
+          DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
+          DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          if [ -n "${DOCKERHUB_TOKEN:-}" ]; then
+            printf '%s' "$DOCKERHUB_TOKEN" | docker login --username "$DOCKERHUB_USERNAME" --password-stdin
+          fi
+
+      - name: Verify candidate secrets against providers
+        run: |
+          set -euo pipefail
+          mkdir -p "$RESULTS"
+          status=0
+          docker run --rm \
+            --user "$(id -u):$(id -g)" \
+            --cap-drop ALL \
+            --security-opt no-new-privileges \
+            --memory 2g --cpus 2 --pids-limit 256 \
+            -v "$PWD:/repo:ro" \
+            -v "$PWD/$RESULTS:/out" \
+            -e HOME=/tmp \
+            "$TRUFFLEHOG_IMAGE" \
+            git file:///repo --json --no-update \
+            > "$RESULTS/trufflehog.jsonl" || status=$?
+          if [ "$status" -ne 0 ] && [ "$status" -ne 183 ]; then
+            echo "::error::trufflehog itself failed with exit code $status"
+            exit "$status"
+          fi
+          echo "trufflehog exit $status; verified=$(grep -c '"Verified":true' "$RESULTS/trufflehog.jsonl" || true)"
+
+      - name: Upload trufflehog artifact
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: scan-secrets-verified
+          path: security-results/trufflehog.jsonl
+          if-no-files-found: warn
+
+  code:
+    name: code (semgrep)
+    if: ${{ inputs.run_code }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Check out central platform-gates engine
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          repository: ${{ inputs.gates_repo }}
+          ref: ${{ inputs.gates_ref }}
+          path: .platform-gates
+          persist-credentials: false
+
+      - name: Log in to Docker Hub when configured
+        env:
+          DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
+          DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          if [ -n "${DOCKERHUB_TOKEN:-}" ]; then
+            printf '%s' "$DOCKERHUB_TOKEN" | docker login --username "$DOCKERHUB_USERNAME" --password-stdin
+          fi
+
+      - name: Scan offline with pinned Semgrep rules (JSON + SARIF)
+        env:
+          CALLER_RULES: ${{ inputs.semgrep_rules_path }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$RESULTS"
+          if [ -f "$CALLER_RULES" ]; then
+            rules="/src/$CALLER_RULES"
+          else
+            rules="/src/.platform-gates/engine/semgrep-pinned-rules.yml"
+          fi
+          echo "using semgrep rules: $rules"
+          for flag_ext in "--json:json" "--sarif:sarif"; do
+            flag="${flag_ext%%:*}"
+            ext="${flag_ext#*:}"
+            docker run --rm \
+              --network none \
+              --user "$(id -u):$(id -g)" \
+              --cap-drop ALL \
+              --security-opt no-new-privileges \
+              --memory 2g --cpus 2 --pids-limit 256 \
+              --read-only --tmpfs /tmp:rw,size=256m \
+              -v "$PWD:/src:ro" \
+              -v "$PWD/$RESULTS:/out" \
+              -e HOME=/tmp \
+              -e SEMGREP_SEND_METRICS=off \
+              "$SEMGREP_IMAGE" \
+              semgrep scan \
+                --config "$rules" \
+                --exclude ".platform-gates" \
+                "$flag" \
+                --output "/out/semgrep.$ext" \
+                --disable-version-check \
+                --metrics=off
+          done
+
+      - name: Upload semgrep artifacts
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: scan-code
+          path: security-results/semgrep.*
+          if-no-files-found: warn
+
+  deps:
+    name: dependencies (trivy)
+    if: ${{ inputs.run_deps }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Check out central platform-gates engine
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          repository: ${{ inputs.gates_repo }}
+          ref: ${{ inputs.gates_ref }}
+          path: .platform-gates
+          persist-credentials: false
+
+      - name: Resolve pinned Trivy DB digest
+        id: pin
+        env:
+          CALLER_PINS: ${{ inputs.pins_path }}
+        run: |
+          set -euo pipefail
+          pins_file=".platform-gates/engine/pins.json"
+          if [ -f "$CALLER_PINS" ]; then
+            pins_file="$CALLER_PINS"
+          fi
+          value="$(python3 .platform-gates/engine/pins.py --pins-file "$pins_file" value --name trivy-db)"
+          digest="${value##*@}"
+          echo "TRIVY_DB_REPOSITORY=$value" >> "$GITHUB_ENV"
+          echo "digest=$digest" >> "$GITHUB_OUTPUT"
+          echo "pinned trivy-db: $value"
+
+      - name: Cache pinned Trivy DB by exact immutable digest
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830  # v4
+        with:
+          path: .trivy-cache
+          key: trivy-db-${{ steps.pin.outputs.digest }}
+
+      - name: Log in to Docker Hub when configured
+        env:
+          DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
+          DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          if [ -n "${DOCKERHUB_TOKEN:-}" ]; then
+            printf '%s' "$DOCKERHUB_TOKEN" | docker login --username "$DOCKERHUB_USERNAME" --password-stdin
+          fi
+
+      - name: Scan dependencies and config (cached DB + retry on ECR rate limit)
+        run: |
+          set -euo pipefail
+          mkdir -p "$RESULTS" .trivy-cache
+          attempt=1
+          while true; do
+            db_flag=""
+            if [ -f ".trivy-cache/db/trivy.db" ]; then
+              db_flag="--skip-db-update"
+            fi
+            if docker run --rm \
+              --user "$(id -u):$(id -g)" \
+              --cap-drop ALL \
+              --security-opt no-new-privileges \
+              --memory 2g --cpus 2 --pids-limit 256 \
+              -v "$PWD:/src:ro" \
+              -v "$PWD/$RESULTS:/out" \
+              -v "$PWD/.trivy-cache:/trivy-cache" \
+              -e HOME=/tmp \
+              -e TRIVY_DB_REPOSITORY \
+              "$TRIVY_IMAGE" \
+              fs /src \
+                --skip-dirs /src/.platform-gates \
+                --skip-dirs /src/.trivy-cache \
+                --scanners vuln,misconfig \
+                --format json \
+                --output /out/trivy.json \
+                --cache-dir /trivy-cache \
+                $db_flag \
+                --exit-code 0; then
+              break
+            fi
+            if [ "$attempt" -ge 3 ]; then
+              echo "::error::trivy fs failed after 3 attempts"
+              exit 1
+            fi
+            sleep_s=$((attempt * 15))
+            echo "::warning::trivy fs attempt $attempt failed (likely Public ECR rate limit); retrying in ${sleep_s}s"
+            sleep "$sleep_s"
+            attempt=$((attempt + 1))
+          done
+
+          # Reuse the exact DB cached in .trivy-cache for SARIF (zero network calls)
+          docker run --rm \
+            --network none \
+            --user "$(id -u):$(id -g)" \
+            --cap-drop ALL \
+            --security-opt no-new-privileges \
+            --memory 2g --cpus 2 --pids-limit 256 \
+            -v "$PWD:/src:ro" \
+            -v "$PWD/$RESULTS:/out" \
+            -v "$PWD/.trivy-cache:/trivy-cache:ro" \
+            -e HOME=/tmp \
+            "$TRIVY_IMAGE" \
+            fs /src \
+              --skip-dirs /src/.platform-gates \
+              --skip-dirs /src/.trivy-cache \
+              --scanners vuln,misconfig \
+              --format sarif \
+              --output /out/trivy.sarif \
+              --cache-dir /trivy-cache \
+              --skip-db-update \
+              --offline-scan \
+              --exit-code 0
+
+      - name: Upload trivy fs artifacts
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: scan-deps
+          path: security-results/trivy.*
+          if-no-files-found: warn
+
+  image:
+    name: image (trivy)
+    if: ${{ inputs.run_image }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Check out central platform-gates engine
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          repository: ${{ inputs.gates_repo }}
+          ref: ${{ inputs.gates_ref }}
+          path: .platform-gates
+          persist-credentials: false
+
+      - name: Resolve pinned Trivy DB digest
+        id: pin
+        env:
+          CALLER_PINS: ${{ inputs.pins_path }}
+        run: |
+          set -euo pipefail
+          pins_file=".platform-gates/engine/pins.json"
+          if [ -f "$CALLER_PINS" ]; then
+            pins_file="$CALLER_PINS"
+          fi
+          value="$(python3 .platform-gates/engine/pins.py --pins-file "$pins_file" value --name trivy-db)"
+          digest="${value##*@}"
+          echo "TRIVY_DB_REPOSITORY=$value" >> "$GITHUB_ENV"
+          echo "digest=$digest" >> "$GITHUB_OUTPUT"
+
+      - name: Cache pinned Trivy DB by exact immutable digest
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830  # v4
+        with:
+          path: .trivy-cache
+          key: trivy-db-${{ steps.pin.outputs.digest }}
+
+      - name: Log in to Docker Hub when configured
+        env:
+          DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
+          DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          if [ -n "${DOCKERHUB_TOKEN:-}" ]; then
+            printf '%s' "$DOCKERHUB_TOKEN" | docker login --username "$DOCKERHUB_USERNAME" --password-stdin
+          fi
+
+      - name: Build and export Docker image
+        env:
+          DOCKERFILE_PATH: ${{ inputs.dockerfile_path }}
+          DOCKER_CONTEXT: ${{ inputs.docker_context }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$RESULTS" .trivy-cache
+          docker build -f "$DOCKERFILE_PATH" -t dark-factory-scan:latest "$DOCKER_CONTEXT"
+          docker save dark-factory-scan:latest -o "$RESULTS/image.tar"
+
+      - name: Scan image layers (cached DB + retry on ECR rate limit)
+        run: |
+          set -euo pipefail
+          attempt=1
+          while true; do
+            db_flag=""
+            if [ -f ".trivy-cache/db/trivy.db" ]; then
+              db_flag="--skip-db-update"
+            fi
+            if docker run --rm \
+              --user "$(id -u):$(id -g)" \
+              --cap-drop ALL \
+              --security-opt no-new-privileges \
+              --memory 2g --cpus 2 --pids-limit 256 \
+              -v "$PWD/$RESULTS:/out" \
+              -v "$PWD/.trivy-cache:/trivy-cache" \
+              -e HOME=/tmp \
+              -e TRIVY_DB_REPOSITORY \
+              "$TRIVY_IMAGE" \
+              image --input /out/image.tar \
+                --scanners vuln \
+                --format json \
+                --output /out/trivy-image.json \
+                --cache-dir /trivy-cache \
+                $db_flag \
+                --exit-code 0; then
+              break
+            fi
+            if [ "$attempt" -ge 3 ]; then
+              echo "::error::trivy image failed after 3 attempts"
+              exit 1
+            fi
+            sleep_s=$((attempt * 15))
+            echo "::warning::trivy image attempt $attempt failed (likely Public ECR rate limit); retrying in ${sleep_s}s"
+            sleep "$sleep_s"
+            attempt=$((attempt + 1))
+          done
+
+          docker run --rm \
+            --network none \
+            --user "$(id -u):$(id -g)" \
+            --cap-drop ALL \
+            --security-opt no-new-privileges \
+            --memory 2g --cpus 2 --pids-limit 256 \
+            -v "$PWD/$RESULTS:/out" \
+            -v "$PWD/.trivy-cache:/trivy-cache:ro" \
+            -e HOME=/tmp \
+            "$TRIVY_IMAGE" \
+            image --input /out/image.tar \
+              --scanners vuln \
+              --format sarif \
+              --output /out/trivy-image.sarif \
+              --cache-dir /trivy-cache \
+              --skip-db-update \
+              --offline-scan \
+              --exit-code 0
+
+      - name: Upload trivy image artifacts
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: scan-image
+          path: security-results/trivy-image.*
+          if-no-files-found: warn
+
+  workflows:
+    name: workflows (zizmor, actionlint)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Log in to Docker Hub when configured
+        env:
+          DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
+          DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          if [ -n "${DOCKERHUB_TOKEN:-}" ]; then
+            printf '%s' "$DOCKERHUB_TOKEN" | docker login --username "$DOCKERHUB_USERNAME" --password-stdin
+          fi
+
+      - name: Audit workflows offline with zizmor + actionlint
+        run: |
+          set -euo pipefail
+          mkdir -p "$RESULTS"
+          docker run --rm \
+            --network none \
+            --user "$(id -u):$(id -g)" \
+            --cap-drop ALL \
+            --security-opt no-new-privileges \
+            --memory 1g --cpus 2 --pids-limit 256 \
+            --read-only --tmpfs /tmp:rw,size=64m \
+            --workdir /repo \
+            -v "$PWD:/repo:ro" \
+            -e HOME=/tmp \
+            -e ZIZMOR_OFFLINE=1 \
+            "$ZIZMOR_IMAGE" \
+            --offline --no-exit-codes --format=json .github/workflows \
+            > "$RESULTS/zizmor.json"
+
+          docker run --rm \
+            --network none \
+            --user "$(id -u):$(id -g)" \
+            --cap-drop ALL \
+            --security-opt no-new-privileges \
+            --memory 1g --cpus 2 --pids-limit 256 \
+            --read-only --tmpfs /tmp:rw,size=64m \
+            --workdir /repo \
+            -v "$PWD:/repo:ro" \
+            -e HOME=/tmp \
+            -e ZIZMOR_OFFLINE=1 \
+            "$ZIZMOR_IMAGE" \
+            --offline --format=sarif .github/workflows \
+            > "$RESULTS/zizmor.sarif"
+
+          status=0
+          docker run --rm \
+            --network none \
+            --user "$(id -u):$(id -g)" \
+            --cap-drop ALL \
+            --security-opt no-new-privileges \
+            --memory 1g --cpus 2 --pids-limit 256 \
+            --read-only --tmpfs /tmp:rw,size=64m \
+            --workdir /repo \
+            -v "$PWD:/repo:ro" \
+            -e HOME=/tmp \
+            "$ACTIONLINT_IMAGE" \
+            -no-color -format '{{json .}}' \
+            > "$RESULTS/actionlint.json" || status=$?
+          if [ "$status" -gt 1 ]; then
+            echo "::error::actionlint itself failed with exit code $status"
+            exit "$status"
+          fi
+
+      - name: Upload workflow scan artifacts
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: scan-workflows
+          path: |
+            security-results/zizmor.json
+            security-results/zizmor.sarif
+            security-results/actionlint.json
+          if-no-files-found: warn
+
+  pins:
+    name: pins (expiry)
+    if: ${{ inputs.run_deps || inputs.run_image }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Check out central platform-gates engine
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          repository: ${{ inputs.gates_repo }}
+          ref: ${{ inputs.gates_ref }}
+          path: .platform-gates
+          persist-credentials: false
+
+      - name: Verify pinned digests are unexpired and single-source
+        env:
+          CALLER_PINS: ${{ inputs.pins_path }}
+        run: |
+          set -euo pipefail
+          pins_file=".platform-gates/engine/pins.json"
+          if [ -f "$CALLER_PINS" ]; then
+            pins_file="$CALLER_PINS"
+          fi
+          python3 .platform-gates/engine/pins.py --pins-file "$pins_file" --repo-root "$PWD" check
+
+  policy:
+    name: policy (pass, warn, block)
+    needs: [secrets, secrets-verified, code, deps, image, workflows]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Check out central platform-gates engine
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          repository: ${{ inputs.gates_repo }}
+          ref: ${{ inputs.gates_ref }}
+          path: .platform-gates
+          persist-credentials: false
+
+      - name: Refuse to decide unless every enabled scanner succeeded (Fail-Closed)
+        env:
+          SECRETS_RESULT: ${{ needs.secrets.result }}
+          TRUFFLEHOG_RESULT: ${{ needs.secrets-verified.result }}
+          CODE_RESULT: ${{ needs.code.result }}
+          DEPS_RESULT: ${{ needs.deps.result }}
+          IMAGE_RESULT: ${{ needs.image.result }}
+          WORKFLOWS_RESULT: ${{ needs.workflows.result }}
+          RUN_CODE: ${{ inputs.run_code }}
+          RUN_DEPS: ${{ inputs.run_deps }}
+          RUN_IMAGE: ${{ inputs.run_image }}
+        run: |
+          set -euo pipefail
+          check_req() {
+            local name="$1" res="$2" enabled="$3"
+            echo "$name (enabled=$enabled): $res"
+            if [ "$enabled" = "true" ] && [ "$res" != "success" ]; then
+              echo "::error::enabled scanner '$name' did not succeed ($res). Refusing partial decision."
+              exit 1
+            fi
+          }
+          check_req "secrets" "$SECRETS_RESULT" "true"
+          check_req "secrets-verified" "$TRUFFLEHOG_RESULT" "true"
+          check_req "workflows" "$WORKFLOWS_RESULT" "true"
+          check_req "code" "$CODE_RESULT" "$RUN_CODE"
+          check_req "deps" "$DEPS_RESULT" "$RUN_DEPS"
+          check_req "image" "$IMAGE_RESULT" "$RUN_IMAGE"
+
+      - name: Collect scanner outputs
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
+        with:
+          pattern: scan-*
+          path: scans
+          merge-multiple: true
+
+      - name: Run central fail-closed policy decision
+        env:
+          RUN_CODE: ${{ inputs.run_code }}
+          RUN_DEPS: ${{ inputs.run_deps }}
+          RUN_IMAGE: ${{ inputs.run_image }}
+          POLICY_PATH: ${{ inputs.policy_path }}
+          SUPPRESSIONS_PATH: ${{ inputs.suppressions_path }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$RESULTS"
+          args=(
+            --repo-root "$PWD"
+            --gitleaks scans/gitleaks.json
+            --trufflehog scans/trufflehog.jsonl
+            --zizmor scans/zizmor.json
+            --actionlint scans/actionlint.json
+            --json-report "$RESULTS/policy.json"
+            --summary "$RESULTS/policy.md"
+          )
+          if [ -f "$POLICY_PATH" ]; then
+            args+=(--policy "$POLICY_PATH")
+          else
+            args+=(--policy .platform-gates/engine/default-security-policy.json)
+          fi
+          if [ -f "$SUPPRESSIONS_PATH" ]; then
+            args+=(--suppressions "$SUPPRESSIONS_PATH")
+          fi
+          if [ "$RUN_CODE" = "true" ]; then args+=(--semgrep scans/semgrep.json); fi
+          if [ "$RUN_DEPS" = "true" ]; then args+=(--trivy scans/trivy.json); fi
+          if [ "$RUN_IMAGE" = "true" ]; then args+=(--trivy-image scans/trivy-image.json); fi
+
+          python3 .platform-gates/engine/policy.py "${args[@]}"
+          cat "$RESULTS/policy.md" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload policy decision
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: policy-decision
+          path: |
+            security-results/policy.json
+            security-results/policy.md
+          if-no-files-found: warn
+
+  publish:
+    name: publish findings (SARIF)
+    needs: [secrets, code, deps, image, workflows]
+    if: ${{ always() && inputs.publish_sarif }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      actions: read
+      security-events: write
+    steps:
+      - name: Collect SARIF files
+        continue-on-error: true
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
+        with:
+          pattern: scan-*
+          path: sarif
+          merge-multiple: true
+
+      - name: Upload gitleaks SARIF
+        if: hashFiles('sarif/gitleaks.sarif') != ''
+        uses: github/codeql-action/upload-sarif@536ab0cf61cdc964bbc218ac93b5274e7c297b2c  # v4.39.7
+        with:
+          sarif_file: sarif/gitleaks.sarif
+          category: gitleaks
+
+      - name: Upload semgrep SARIF
+        if: hashFiles('sarif/semgrep.sarif') != ''
+        uses: github/codeql-action/upload-sarif@536ab0cf61cdc964bbc218ac93b5274e7c297b2c  # v4.39.7
+        with:
+          sarif_file: sarif/semgrep.sarif
+          category: semgrep
+
+      - name: Upload trivy fs SARIF
+        if: hashFiles('sarif/trivy.sarif') != ''
+        uses: github/codeql-action/upload-sarif@536ab0cf61cdc964bbc218ac93b5274e7c297b2c  # v4.39.7
+        with:
+          sarif_file: sarif/trivy.sarif
+          category: trivy
+
+      - name: Upload zizmor SARIF
+        if: hashFiles('sarif/zizmor.sarif') != ''
+        uses: github/codeql-action/upload-sarif@536ab0cf61cdc964bbc218ac93b5274e7c297b2c  # v4.39.7
+        with:
+          sarif_file: sarif/zizmor.sarif
+          category: zizmor
+
+      - name: Upload trivy image SARIF
+        if: hashFiles('sarif/trivy-image.sarif') != ''
+        uses: github/codeql-action/upload-sarif@536ab0cf61cdc964bbc218ac93b5274e7c297b2c  # v4.39.7
+        with:
+          sarif_file: sarif/trivy-image.sarif
+          category: trivy-image

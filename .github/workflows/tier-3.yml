@@ -1,0 +1,45 @@
+name: tier-3
+
+# Tier 3 — Static Site / Docs / Lightweight Gate (<60s: Gitleaks + TruffleHog + Workflows + Policy).
+
+on:
+  workflow_call:
+    inputs:
+      gates_repo:
+        description: "Repository holding platform-gates (owner/repo)"
+        type: string
+        required: true
+      gates_ref:
+        description: "Pinned commit SHA or tag of platform-gates"
+        type: string
+        required: false
+        default: main
+      policy_path:
+        type: string
+        required: false
+        default: .gates/security-policy.json
+    secrets:
+      DOCKERHUB_USERNAME:
+        required: false
+      DOCKERHUB_TOKEN:
+        required: false
+
+permissions:
+  contents: read
+  actions: read
+  security-events: write
+
+jobs:
+  security:
+    uses: ./.github/workflows/security-gate.yml
+    with:
+      gates_repo: ${{ inputs.gates_repo }}
+      gates_ref: ${{ inputs.gates_ref }}
+      run_code: false
+      run_deps: false
+      run_image: false
+      publish_sarif: true
+      policy_path: ${{ inputs.policy_path }}
+    secrets:
+      DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
+      DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}

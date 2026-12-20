@@ -1,0 +1,5 @@
+__pycache__/
+*.py[cod]
+.trivy-cache/
+security-results/
+.DS_Store
