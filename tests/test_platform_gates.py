@@ -66,6 +66,12 @@ class TestWorkflowHardening(unittest.TestCase):
                 f"{wf.name} sets reserved Docker CLI env var DOCKER_CONTEXT",
             )
 
+    def test_trivy_image_sarif_does_not_mount_cache_readonly(self) -> None:
+        # Trivy `image` opens fanal/fanal.db (BoltDB) read-write even with --offline-scan.
+        sg = (WORKFLOWS_DIR / "security-gate.yml").read_text(encoding="utf-8")
+        image_section = sg.split("\n  image:\n", 1)[1].split("\n  workflows:\n", 1)[0]
+        self.assertNotIn("/trivy-cache:ro", image_section)
+
 
 class TestCentralEngine(unittest.TestCase):
     def test_pins_check_and_value(self) -> None:
