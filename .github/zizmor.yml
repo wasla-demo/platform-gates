@@ -2,7 +2,10 @@
 #
 # `self-repository` suggests replacing `./.github/workflows/...` with GitHub's
 # newer `$/.github/workflows/...` syntax, which `actionlint 1.7.12` does not
-# parse yet. Keep `./` so both GitHub Actions and actionlint remain happy.
+# parse yet. Scope the ignore strictly to the three tier wrapper workflows.
 rules:
   self-repository:
-    ignore: true
+    ignore:
+      - tier-1.yml
+      - tier-2.yml
+      - tier-3.yml
