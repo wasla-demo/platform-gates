@@ -398,6 +398,25 @@ jobs:
         with:
           persist-credentials: false
 
+      - name: Log in to Docker Hub when configured
+        env:
+          DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
+          DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          if [ -n "${DOCKERHUB_TOKEN:-}" ]; then
+            printf '%s' "$DOCKERHUB_TOKEN" | docker login --username "$DOCKERHUB_USERNAME" --password-stdin
+          fi
+
+      - name: Build and export Docker image
+        env:
+          BUILD_DOCKERFILE: ${{ inputs.dockerfile_path }}
+          BUILD_CONTEXT: ${{ inputs.docker_context }}
+        run: |
+          set -euo pipefail
+          docker build -f "$BUILD_DOCKERFILE" -t dark-factory-scan:latest "$BUILD_CONTEXT"
+          docker save dark-factory-scan:latest -o "$RUNNER_TEMP/image.tar"
+
       - name: Check out central platform-gates engine
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
@@ -427,29 +446,10 @@ jobs:
           path: .trivy-cache
           key: trivy-db-${{ steps.pin.outputs.digest }}
 
-      - name: Log in to Docker Hub when configured
-        env:
-          DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
-          DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
-        run: |
-          set -euo pipefail
-          if [ -n "${DOCKERHUB_TOKEN:-}" ]; then
-            printf '%s' "$DOCKERHUB_TOKEN" | docker login --username "$DOCKERHUB_USERNAME" --password-stdin
-          fi
-
-      - name: Build and export Docker image
-        env:
-          DOCKERFILE_PATH: ${{ inputs.dockerfile_path }}
-          DOCKER_CONTEXT: ${{ inputs.docker_context }}
-        run: |
-          set -euo pipefail
-          mkdir -p "$RESULTS" .trivy-cache
-          docker build -f "$DOCKERFILE_PATH" -t dark-factory-scan:latest "$DOCKER_CONTEXT"
-          docker save dark-factory-scan:latest -o "$RESULTS/image.tar"
-
       - name: Scan image layers (cached DB + retry on ECR rate limit)
         run: |
           set -euo pipefail
+          mkdir -p "$RESULTS" .trivy-cache
           attempt=1
           while true; do
             db_flag=""
@@ -461,12 +461,13 @@ jobs:
               --cap-drop ALL \
               --security-opt no-new-privileges \
               --memory 2g --cpus 2 --pids-limit 256 \
+              -v "$RUNNER_TEMP/image.tar:/in/image.tar:ro" \
               -v "$PWD/$RESULTS:/out" \
               -v "$PWD/.trivy-cache:/trivy-cache" \
               -e HOME=/tmp \
               -e TRIVY_DB_REPOSITORY \
               "$TRIVY_IMAGE" \
-              image --input /out/image.tar \
+              image --input /in/image.tar \
                 --scanners vuln \
                 --format json \
                 --output /out/trivy-image.json \
@@ -491,11 +492,12 @@ jobs:
             --cap-drop ALL \
             --security-opt no-new-privileges \
             --memory 2g --cpus 2 --pids-limit 256 \
+            -v "$RUNNER_TEMP/image.tar:/in/image.tar:ro" \
             -v "$PWD/$RESULTS:/out" \
             -v "$PWD/.trivy-cache:/trivy-cache:ro" \
             -e HOME=/tmp \
             "$TRIVY_IMAGE" \
-            image --input /out/image.tar \
+            image --input /in/image.tar \
               --scanners vuln \
               --format sarif \
               --output /out/trivy-image.sarif \
