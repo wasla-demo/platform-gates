@@ -15,13 +15,14 @@ Central, locked **Dark Factory** reusable workflow engine (`workflow_call`) for 
 | `tier-2.yml` | Standard APIs / services | Gitleaks + TruffleHog + Semgrep + Trivy FS + Zizmor/Actionlint + Pins + Fail-Closed Policy + SARIF |
 | `tier-3.yml` | Static sites / docs (<60s) | Gitleaks + TruffleHog + Zizmor/Actionlint + Fail-Closed Policy + SARIF |
 
-See [examples/](examples/) for ready-to-drop caller workflows, or generate them automatically with `dark-factory-installer`:
+See [examples/](examples/) for ready-to-drop SHA-pinned caller workflows (no floating `@main`, no `secrets: inherit`), or generate them automatically with `dark-factory-installer`:
 
 ```bash
 ./dark-factory onboard \
   --repo my-company/payments-api \
   --tier 2 \
   --central-gate-repo wasla-demo/platform-gates \
+  --central-gate-ref 090e543d141d368767fb324bb0043d32cb2b2e94 \
   --codeowner @team-lead
 ```
 
