@@ -1,0 +1,23 @@
+name: project-sync
+
+# Example caller workflow for Dark Factory GitHub Projects v2 board automation.
+# Pin the exact 40-char commit SHA of your organization's platform-gates repo.
+# Never use untrusted fork triggers with write secrets.
+on:
+  issues:
+    types: [opened, labeled, closed]
+  pull_request:
+    types: [opened, reopened, closed]
+
+permissions:
+  contents: read
+  issues: read
+  pull-requests: read
+
+jobs:
+  project-sync:
+    uses: ORG_NAME/platform-gates/.github/workflows/project-sync.yml@f2a0c1d7f80151693f8e1be8eb5f18f6562de0a7
+    with:
+      project_url: https://github.com/orgs/ORG_NAME/projects/1
+    secrets:
+      PROJECT_TOKEN: ${{ secrets.PROJECT_TOKEN }}

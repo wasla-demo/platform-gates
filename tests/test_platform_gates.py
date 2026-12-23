@@ -440,6 +440,30 @@ class TestCentralEngine(unittest.TestCase):
             for step in job_cfg.get("steps") or []:
                 self.assertNotIn("${{", step.get("run") or "", f"Template injection in {job_name}")
 
+    def test_project_sync_workflow_and_example_hardened(self) -> None:
+        wf_path = WORKFLOWS_DIR / "project-sync.yml"
+        ex_path = ROOT / "examples" / "caller-project-sync.yml"
+        self.assertTrue(wf_path.is_file())
+        self.assertTrue(ex_path.is_file())
+        wf_text = wf_path.read_text(encoding="utf-8")
+        ex_text = ex_path.read_text(encoding="utf-8")
+        self.assertNotIn("secrets: inherit", wf_text)
+        self.assertNotIn("pull_request_target", wf_text)
+        self.assertNotIn("pull_request_target", ex_text)
+        self.assertRegex(ex_text, r"project-sync\.yml@[0-9a-f]{40}")
+        res = subprocess.run(
+            ["ruby", "-ryaml", "-rjson", "-e", "puts JSON.generate(YAML.load_file(ARGV[0]))", str(wf_path)],
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(res.returncode, 0, res.stderr)
+        doc = json.loads(res.stdout)
+        for job_name, job_cfg in (doc.get("jobs") or {}).items():
+            self.assertIn("permissions", job_cfg)
+            self.assertIn("timeout-minutes", job_cfg)
+            for step in job_cfg.get("steps") or []:
+                self.assertNotIn("${{", step.get("run") or "", f"Template injection in {job_name}")
+
 
 if __name__ == "__main__":
     unittest.main()
