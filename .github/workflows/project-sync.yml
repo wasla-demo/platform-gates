@@ -66,6 +66,7 @@ jobs:
           STATUS_IN_REVIEW: ${{ inputs.status_in_review }}
           STATUS_DONE: ${{ inputs.status_done }}
         run: |
+          # shellcheck disable=SC2016
           set -euo pipefail
           if [ -z "${PROJECT_URL:-}" ] || [ -z "${GH_TOKEN:-}" ]; then
             echo "Project v2 URL or PROJECT_TOKEN not set; skipping board sync."
