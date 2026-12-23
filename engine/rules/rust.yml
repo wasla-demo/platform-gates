@@ -1,0 +1,100 @@
+rules:
+- id: rust.security.audit.tls-danger-accept-invalid-certs
+  pattern: $BUILDER.danger_accept_invalid_certs(true)
+  message: >-
+    Detected disabled TLS certificate verification (danger_accept_invalid_certs(true)).
+    Never disable certificate validation in production code.
+  severity: ERROR
+  languages:
+  - rust
+  metadata:
+    category: security
+    cwe:
+    - "CWE-295: Improper Certificate Validation"
+    vulnerability_class:
+    - Insecure TLS
+
+- id: rust.security.audit.command-shell-injection
+  patterns:
+  - pattern-either:
+    - pattern: Command::new("sh").arg("-c").arg($CMD)
+    - pattern: Command::new("bash").arg("-c").arg($CMD)
+    - pattern: std::process::Command::new("sh").arg("-c").arg($CMD)
+    - pattern: std::process::Command::new("bash").arg("-c").arg($CMD)
+  - pattern-not: Command::new("sh").arg("-c").arg("...")
+  - pattern-not: Command::new("bash").arg("-c").arg("...")
+  message: >-
+    Detected shell invocation via sh/bash -c with a dynamic command string.
+    Invoke the target binary directly with .arg() calls to prevent command injection.
+  severity: ERROR
+  languages:
+  - rust
+  metadata:
+    category: security
+    cwe:
+    - "CWE-78: OS Command Injection"
+    vulnerability_class:
+    - Command Injection
+
+- id: rust.security.audit.sql-format-injection
+  pattern-either:
+  - pattern: 'format!("=~/^(?i)\s*(SELECT|INSERT|UPDATE|DELETE)\b/", ...)'
+  message: >-
+    Detected SQL query constructed with format!. Use bound query parameters
+    (e.g. sqlx::query(...).bind(...)) to prevent SQL injection.
+  severity: ERROR
+  languages:
+  - rust
+  metadata:
+    category: security
+    cwe:
+    - "CWE-89: SQL Injection"
+    vulnerability_class:
+    - SQL Injection
+
+- id: rust.security.audit.mem-transmute
+  pattern-either:
+  - pattern: std::mem::transmute(...)
+  - pattern: mem::transmute(...)
+  - pattern: core::mem::transmute(...)
+  message: >-
+    Detected mem::transmute. Prefer safe conversions (From/TryFrom, to_ne_bytes,
+    or bytemuck) whenever possible.
+  severity: WARNING
+  languages:
+  - rust
+  metadata:
+    category: security
+    cwe:
+    - "CWE-704: Incorrect Type Conversion or Cast"
+    vulnerability_class:
+    - Memory Safety
+
+- id: rust.security.audit.weak-crypto-md5-sha1
+  pattern-either:
+  - pattern: Md5::new()
+  - pattern: Sha1::new()
+  - pattern: md5::compute(...)
+  message: >-
+    Detected weak hash algorithm (MD5/SHA-1). Use SHA-256/BLAKE3 (or Argon2 for passwords).
+  severity: WARNING
+  languages:
+  - rust
+  metadata:
+    category: security
+    cwe:
+    - "CWE-328: Use of Weak Hash"
+    vulnerability_class:
+    - Weak Cryptography
+
+- id: rust.security.audit.unsafe-block
+  pattern: unsafe { ... }
+  message: >-
+    Audit unsafe Rust block for memory safety invariants and document the SAFETY comment.
+  severity: INFO
+  languages:
+  - rust
+  metadata:
+    category: security
+    vulnerability_class:
+    - Memory Safety

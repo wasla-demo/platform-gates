@@ -227,10 +227,10 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p "$RESULTS"
-          if [ -f "$CALLER_RULES" ]; then
+          if [ -e "$CALLER_RULES" ]; then
             rules="/src/$CALLER_RULES"
           else
-            rules="/src/.platform-gates/engine/semgrep-pinned-rules.yml"
+            rules="/src/.platform-gates/engine/rules"
           fi
           echo "using semgrep rules: $rules"
           for flag_ext in "--json:json" "--sarif:sarif"; do

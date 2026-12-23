@@ -71,6 +71,19 @@ CATEGORIES: list[tuple[str, str, bool]] = [
     ("zizmor/unpinned-uses", "ci.unpinned-action", False),
     ("use-defused-xml", "python.unsafe-xml", False),
     ("dynamic-urllib-use", "python.dynamic-url", False),
+    # Polyglot security categories (Rust, JavaScript/TypeScript, NestJS, Next.js, Python)
+    ("eval-detected", "code.eval", False),
+    ("child-process-exec", "code.cmdi", False),
+    ("command-shell-injection", "code.cmdi", False),
+    ("sql-template-injection", "code.sqli", False),
+    ("sql-format-injection", "code.sqli", False),
+    ("react-dangerously-set-innerhtml", "code.xss", False),
+    ("tls-reject-unauthorized-false", "code.tls-disabled", False),
+    ("tls-danger-accept-invalid-certs", "code.tls-disabled", False),
+    ("cors-wildcard-credentials", "code.cors-wildcard", False),
+    ("weak-crypto", "code.weak-crypto", False),
+    ("mem-transmute", "code.unsafe-rust", False),
+    ("unsafe-block", "code.unsafe-rust", False),
 ]
 
 

@@ -1,0 +1,131 @@
+rules:
+- id: js.security.audit.eval-detected
+  pattern-either:
+  - pattern: eval(...)
+  - pattern: new Function(...)
+  message: >-
+    Detected dynamic code evaluation (eval / new Function). Avoid executing dynamic
+    strings as JavaScript/TypeScript code.
+  severity: ERROR
+  languages:
+  - javascript
+  - typescript
+  metadata:
+    category: security
+    cwe:
+    - "CWE-95: Improper Neutralization of Directives in Dynamically Evaluated Code"
+    vulnerability_class:
+    - Code Injection
+
+- id: js.security.audit.child-process-exec
+  patterns:
+  - pattern-either:
+    - pattern: exec($CMD, ...)
+    - pattern: execSync($CMD, ...)
+    - pattern: child_process.exec($CMD, ...)
+    - pattern: child_process.execSync($CMD, ...)
+  - pattern-not: exec("...", ...)
+  - pattern-not: execSync("...", ...)
+  - pattern-not: child_process.exec("...", ...)
+  - pattern-not: child_process.execSync("...", ...)
+  message: >-
+    Detected shell command execution with a dynamic argument. Prefer execFile/spawn
+    with an explicit argument array and shell: false to prevent command injection.
+  severity: ERROR
+  languages:
+  - javascript
+  - typescript
+  metadata:
+    category: security
+    cwe:
+    - "CWE-78: OS Command Injection"
+    vulnerability_class:
+    - Command Injection
+
+- id: js.security.audit.react-dangerously-set-innerhtml
+  pattern: dangerouslySetInnerHTML={{...}}
+  message: >-
+    Detected dangerouslySetInnerHTML in React/Next.js. Ensure content is strictly
+    sanitized (e.g. DOMPurify) or render safe JSX elements instead.
+  severity: WARNING
+  languages:
+  - javascript
+  - typescript
+  metadata:
+    category: security
+    cwe:
+    - "CWE-79: Cross-site Scripting (XSS)"
+    vulnerability_class:
+    - Cross-Site Scripting
+
+- id: js.security.audit.tls-reject-unauthorized-false
+  pattern: "{rejectUnauthorized: false}"
+  message: >-
+    Detected disabled TLS certificate verification (rejectUnauthorized: false).
+    This allows man-in-the-middle attacks.
+  severity: ERROR
+  languages:
+  - javascript
+  - typescript
+  metadata:
+    category: security
+    cwe:
+    - "CWE-295: Improper Certificate Validation"
+    vulnerability_class:
+    - Insecure TLS
+
+- id: js.security.audit.sql-template-injection
+  patterns:
+  - pattern-either:
+    - pattern: $DB.query(`...${$X}...`, ...)
+    - pattern: $DB.execute(`...${$X}...`, ...)
+    - pattern: $DB.$queryRawUnsafe(`...${$X}...`, ...)
+  message: >-
+    Detected SQL query built via template string interpolation. Use parameterized
+    queries or ORM bound parameters to prevent SQL injection.
+  severity: ERROR
+  languages:
+  - javascript
+  - typescript
+  metadata:
+    category: security
+    cwe:
+    - "CWE-89: SQL Injection"
+    vulnerability_class:
+    - SQL Injection
+
+- id: js.security.audit.weak-crypto-hash
+  pattern-either:
+  - pattern: crypto.createHash("md5")
+  - pattern: crypto.createHash("sha1")
+  - pattern: createHash("md5")
+  - pattern: createHash("sha1")
+  message: >-
+    Detected weak hash algorithm (MD5/SHA-1). Use SHA-256 or stronger (or Argon2/scrypt
+    for passwords).
+  severity: WARNING
+  languages:
+  - javascript
+  - typescript
+  metadata:
+    category: security
+    cwe:
+    - "CWE-328: Use of Weak Hash"
+    vulnerability_class:
+    - Weak Cryptography
+
+- id: js.security.audit.cors-wildcard-credentials
+  pattern: "{origin: \"*\", credentials: true}"
+  message: >-
+    Detected CORS allowing wildcard origin '*' together with credentials: true.
+    Restrict origin to an explicit allowlist of trusted domains.
+  severity: ERROR
+  languages:
+  - javascript
+  - typescript
+  metadata:
+    category: security
+    cwe:
+    - "CWE-942: Permissive Cross-domain Policy"
+    vulnerability_class:
+    - Misconfiguration
