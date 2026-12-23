@@ -1,0 +1,171 @@
+name: project-sync
+
+# Reusable GitHub Projects v2 board automation for Dark Factory repositories.
+# Gracefully no-ops if project_url or PROJECT_TOKEN is not configured yet.
+# Never trigger callers via untrusted fork contexts with write secrets.
+
+on:
+  workflow_call:
+    inputs:
+      project_url:
+        description: "GitHub Project v2 URL (e.g. https://github.com/orgs/<org>/projects/<number>)"
+        required: false
+        type: string
+        default: ""
+      status_backlog:
+        required: false
+        type: string
+        default: "Backlog"
+      status_ready:
+        required: false
+        type: string
+        default: "Ready (AI Approved)"
+      status_in_progress:
+        required: false
+        type: string
+        default: "In Progress"
+      status_in_review:
+        required: false
+        type: string
+        default: "In Review"
+      status_done:
+        required: false
+        type: string
+        default: "Done"
+    secrets:
+      PROJECT_TOKEN:
+        required: false
+
+permissions:
+  contents: read
+
+jobs:
+  sync-project:
+    name: project-sync (board automation)
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      issues: read
+      pull-requests: read
+    steps:
+      - name: Sync Issue or PR card on GitHub Project v2
+        env:
+          GH_TOKEN: ${{ secrets.PROJECT_TOKEN }}
+          PROJECT_URL: ${{ inputs.project_url }}
+          EVENT_NAME: ${{ github.event_name }}
+          EVENT_ACTION: ${{ github.event.action }}
+          LABEL_NAME: ${{ github.event.label.name }}
+          PR_MERGED: ${{ github.event.pull_request.merged }}
+          ISSUE_NODE_ID: ${{ github.event.issue.node_id }}
+          PR_NODE_ID: ${{ github.event.pull_request.node_id }}
+          ACTOR: ${{ github.actor }}
+          STATUS_BACKLOG: ${{ inputs.status_backlog }}
+          STATUS_READY: ${{ inputs.status_ready }}
+          STATUS_IN_PROGRESS: ${{ inputs.status_in_progress }}
+          STATUS_IN_REVIEW: ${{ inputs.status_in_review }}
+          STATUS_DONE: ${{ inputs.status_done }}
+        run: |
+          set -euo pipefail
+          if [ -z "${PROJECT_URL:-}" ] || [ -z "${GH_TOKEN:-}" ]; then
+            echo "Project v2 URL or PROJECT_TOKEN not set; skipping board sync."
+            echo "Project sync skipped (configure \`PROJECT_TOKEN\` and \`project_url\` to enable automation)." >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+
+          content_id="${ISSUE_NODE_ID:-${PR_NODE_ID:-}}"
+          if [ -z "$content_id" ]; then
+            echo "No issue or PR node_id in event payload; skipping."
+            exit 0
+          fi
+
+          target_status=""
+          owner_type=""
+          if [ "$EVENT_NAME" = "issues" ]; then
+            case "$EVENT_ACTION" in
+              opened) target_status="$STATUS_BACKLOG" ;;
+              labeled)
+                case "${LABEL_NAME:-}" in
+                  ai/ready) target_status="$STATUS_READY" ;;
+                  ai/in-progress) target_status="$STATUS_IN_PROGRESS" ;;
+                esac
+                ;;
+              closed) target_status="$STATUS_DONE" ;;
+            esac
+          elif [ "$EVENT_NAME" = "pull_request" ]; then
+            case "$EVENT_ACTION" in
+              opened|reopened)
+                target_status="$STATUS_IN_REVIEW"
+                case "${ACTOR:-}" in
+                  *"[bot]") owner_type="AI Agent" ;;
+                  *) owner_type="Human" ;;
+                esac
+                ;;
+              closed)
+                if [ "${PR_MERGED:-false}" = "true" ]; then
+                  target_status="$STATUS_DONE"
+                fi
+                ;;
+            esac
+          fi
+
+          if [ -z "$target_status" ]; then
+            echo "Event ${EVENT_NAME}.${EVENT_ACTION} (label=${LABEL_NAME:-}) does not map to a status move; skipping."
+            exit 0
+          fi
+
+          owner_kind="$(printf '%s' "$PROJECT_URL" | sed -nE 's|^https://github\.com/(orgs|users)/([^/]+)/projects/([0-9]+).*$|\1|p')"
+          owner_login="$(printf '%s' "$PROJECT_URL" | sed -nE 's|^https://github\.com/(orgs|users)/([^/]+)/projects/([0-9]+).*$|\2|p')"
+          proj_num="$(printf '%s' "$PROJECT_URL" | sed -nE 's|^https://github\.com/(orgs|users)/([^/]+)/projects/([0-9]+).*$|\3|p')"
+          if [ -z "$owner_kind" ] || [ -z "$owner_login" ] || [ -z "$proj_num" ]; then
+            echo "::warning::Could not parse PROJECT_URL format: ${PROJECT_URL}"
+            exit 0
+          fi
+
+          root_field="organization"
+          if [ "$owner_kind" = "users" ]; then
+            root_field="user"
+          fi
+
+          meta_query="query(\$login:String!,\$num:Int!){${root_field}(login:\$login){projectV2(number:\$num){id fields(first:30){nodes{... on ProjectV2SingleSelectField{id name options{id name}}}}}}}"
+          meta_json="$(gh api graphql -f query="$meta_query" -f login="$owner_login" -F num="$proj_num")"
+          project_id="$(printf '%s' "$meta_json" | jq -r ".data.${root_field}.projectV2.id // empty")"
+          if [ -z "$project_id" ]; then
+            echo "::warning::Project v2 not found or inaccessible: ${PROJECT_URL}"
+            exit 0
+          fi
+
+          # shellcheck disable=SC2016
+          item_id="$(gh api graphql \
+            -f query='mutation($project:ID!,$content:ID!){addProjectV2ItemById(input:{projectId:$project,contentId:$content}){item{id}}}' \
+            -f project="$project_id" \
+            -f content="$content_id" \
+            | jq -r '.data.addProjectV2ItemById.item.id // empty')"
+          if [ -z "$item_id" ]; then
+            echo "::warning::Failed to add/resolve item on Project v2."
+            exit 0
+          fi
+
+          status_field_id="$(printf '%s' "$meta_json" | jq -r ".data.${root_field}.projectV2.fields.nodes[] | select(.name == \"Status\") | .id // empty")"
+          status_opt_id="$(printf '%s' "$meta_json" | jq -r --arg opt "$target_status" ".data.${root_field}.projectV2.fields.nodes[] | select(.name == \"Status\") | .options[]? | select(.name == \$opt) | .id // empty")"
+
+          if [ -n "$status_field_id" ] && [ -n "$status_opt_id" ]; then
+            # shellcheck disable=SC2016
+            gh api graphql \
+              -f query='mutation($project:ID!,$item:ID!,$field:ID!,$option:String!){updateProjectV2ItemFieldValue(input:{projectId:$project,itemId:$item,fieldId:$field,value:{singleSelectOptionId:$option}}){projectV2Item{id}}}' \
+              -f project="$project_id" -f item="$item_id" -f field="$status_field_id" -f option="$status_opt_id" >/dev/null
+          fi
+
+          if [ -n "$owner_type" ]; then
+            owner_field_id="$(printf '%s' "$meta_json" | jq -r ".data.${root_field}.projectV2.fields.nodes[] | select(.name == \"Owner Type\") | .id // empty")"
+            owner_opt_id="$(printf '%s' "$meta_json" | jq -r --arg opt "$owner_type" ".data.${root_field}.projectV2.fields.nodes[] | select(.name == \"Owner Type\") | .options[]? | select(.name == \$opt) | .id // empty")"
+            if [ -n "$owner_field_id" ] && [ -n "$owner_opt_id" ]; then
+              # shellcheck disable=SC2016
+              gh api graphql \
+                -f query='mutation($project:ID!,$item:ID!,$field:ID!,$option:String!){updateProjectV2ItemFieldValue(input:{projectId:$project,itemId:$item,fieldId:$field,value:{singleSelectOptionId:$option}}){projectV2Item{id}}}' \
+                -f project="$project_id" -f item="$item_id" -f field="$owner_field_id" -f option="$owner_opt_id" >/dev/null
+            fi
+          fi
+
+          # shellcheck disable=SC2016
+          echo "Updated Project v2 item to Status='${target_status}'${owner_type:+ (Owner Type='${owner_type}')}." >> "$GITHUB_STEP_SUMMARY"
