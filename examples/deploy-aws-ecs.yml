@@ -1,0 +1,29 @@
+name: deploy
+
+# Deploy to AWS ECS/Fargate (or App Runner) via keyless GitHub OIDC.
+# Replace ORG_NAME and pin the exact 40-char commit SHA of platform-gates.
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  packages: write
+  id-token: write
+  attestations: write
+
+jobs:
+  deploy:
+    uses: ORG_NAME/platform-gates/.github/workflows/deploy-gate.yml@cf893719b2eb210a7b2baee7089bddc7375306cf
+    with:
+      provider: aws
+      environment: production
+      aws_mode: ecs
+      aws_region: us-east-1
+      aws_ecs_cluster: production
+      aws_ecs_service: my-service
+      health_url: https://api.example.com/health
+    secrets:
+      AWS_ROLE_ARN: ${{ secrets.AWS_ROLE_ARN }}
+      ALERT_WEBHOOK_URL: ${{ secrets.ALERT_WEBHOOK_URL }}

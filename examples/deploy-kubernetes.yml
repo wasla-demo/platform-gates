@@ -1,0 +1,29 @@
+name: deploy
+
+# Deploy to any Kubernetes cluster (EKS, GKE, DOKS, VKE, Hetzner k3s)
+# using immutable GHCR @sha256 digest rollout.
+# Replace ORG_NAME and pin the exact 40-char commit SHA of platform-gates.
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  packages: write
+  id-token: write
+  attestations: write
+
+jobs:
+  deploy:
+    uses: ORG_NAME/platform-gates/.github/workflows/deploy-gate.yml@cf893719b2eb210a7b2baee7089bddc7375306cf
+    with:
+      provider: kubernetes
+      environment: production
+      k8s_namespace: default
+      k8s_deployment: my-app
+      k8s_container: app
+      health_url: https://api.example.com/health
+    secrets:
+      KUBECONFIG_B64: ${{ secrets.KUBECONFIG_B64 }}
+      ALERT_WEBHOOK_URL: ${{ secrets.ALERT_WEBHOOK_URL }}

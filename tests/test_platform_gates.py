@@ -240,6 +240,80 @@ class TestCentralEngine(unittest.TestCase):
         self.assertEqual(cats.get("command-shell-injection"), "code.cmdi")
         self.assertEqual(cats.get("react-dangerously-set-innerhtml"), "code.xss")
 
+    def test_deploy_gate_covers_all_providers_and_enforces_hygiene(self) -> None:
+        dg_path = WORKFLOWS_DIR / "deploy-gate.yml"
+        self.assertTrue(dg_path.is_file(), "deploy-gate.yml missing")
+        text = dg_path.read_text(encoding="utf-8")
+
+        res = subprocess.run(
+            ["ruby", "-ryaml", "-rjson", "-e", "puts JSON.generate(YAML.load_file(ARGV[0]))", str(dg_path)],
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(res.returncode, 0, f"Invalid YAML in deploy-gate.yml: {res.stderr}")
+        doc = json.loads(res.stdout)
+        jobs = doc.get("jobs") or {}
+
+        for expected_job in (
+            "build-and-attest",
+            "deploy-ssh-docker",
+            "deploy-aws",
+            "deploy-gcp",
+            "deploy-digitalocean",
+            "deploy-kubernetes",
+            "deploy-coolify",
+            "deploy-cloudflare",
+            "deploy-webhook",
+            "probe-live",
+            "alert-on-failure",
+        ):
+            self.assertIn(expected_job, jobs, f"Missing job {expected_job} in deploy-gate.yml")
+            self.assertIn("permissions", jobs[expected_job], f"Missing permissions in {expected_job}")
+            self.assertIn("timeout-minutes", jobs[expected_job], f"Missing timeout-minutes in {expected_job}")
+
+        self.assertNotIn("secrets: inherit", text)
+        self.assertNotIn("StrictHostKeyChecking=no", text)
+        self.assertIn("StrictHostKeyChecking=yes", text)
+        self.assertIn("persist-credentials: false", text)
+
+        # Every uses: line must be pinned to a full 40-char commit SHA.
+        for match in re.finditer(r"uses:\s*([^\s#]+)", text):
+            ref = match.group(1)
+            self.assertRegex(ref, r"@[0-9a-f]{40}$", f"Unpinned action ref in deploy-gate.yml: {ref}")
+
+        # Verify no ${{ ... }} template interpolation directly inside run: blocks.
+        for job_name, job_cfg in jobs.items():
+            for step in job_cfg.get("steps") or []:
+                run_script = step.get("run") or ""
+                self.assertNotIn(
+                    "${{",
+                    run_script,
+                    f"Template expression found inside run: in {job_name}/{step.get('name', '?')}",
+                )
+
+    def test_deploy_examples_are_pinned_and_safe(self) -> None:
+        examples_dir = ROOT / "examples"
+        expected_examples = (
+            "deploy-ssh-vps.yml",
+            "deploy-aws-ecs.yml",
+            "deploy-gcp-cloudrun.yml",
+            "deploy-kubernetes.yml",
+            "deploy-cloudflare.yml",
+            "deploy-coolify.yml",
+            "deploy-webhook.yml",
+        )
+        for name in expected_examples:
+            path = examples_dir / name
+            self.assertTrue(path.is_file(), f"Missing example {name}")
+            content = path.read_text(encoding="utf-8")
+            self.assertNotIn("secrets: inherit", content, f"{name} must not use secrets: inherit")
+            self.assertNotIn("@main", content, f"{name} must not use floating @main")
+            self.assertRegex(
+                content,
+                r"deploy-gate\.yml@[0-9a-f]{40}",
+                f"{name} must pin deploy-gate.yml to a 40-char SHA",
+            )
+
 
 if __name__ == "__main__":
     unittest.main()
