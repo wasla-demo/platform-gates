@@ -1,0 +1,115 @@
+name: pr-governance-gate
+
+# Reusable AI PR & Commit Governance gate for Dark Factory repositories.
+# Enforces Conventional PR Titles, branch naming, linked GitHub Issue, blast-radius cap,
+# anti-tamper diff audit (no silent bypasses or deleted tests), PR description completeness,
+# and automatic labeling (size/*, ai/generated, area/*).
+
+on:
+  workflow_call:
+    inputs:
+      gates_repo:
+        description: "Repository holding platform-gates (owner/repo)"
+        required: true
+        type: string
+      gates_ref:
+        description: "Pinned 40-char commit SHA of platform-gates"
+        required: false
+        type: string
+        default: "main"
+      require_issue:
+        description: "Require linked GitHub Issue (Closes/Fixes/Refs #N)"
+        required: false
+        type: boolean
+        default: true
+      max_lines:
+        description: "Maximum total changed lines (additions + deletions)"
+        required: false
+        type: number
+        default: 800
+      max_files:
+        description: "Maximum number of changed files"
+        required: false
+        type: number
+        default: 25
+      block_suppressions:
+        description: "Block newly introduced lint/security suppressions or deleted tests"
+        required: false
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+jobs:
+  pr-governance:
+    name: pr-governance (ai & commit policy)
+    if: ${{ github.event_name == 'pull_request' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: write
+      issues: write
+    steps:
+      - name: Checkout central governance engine
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          repository: ${{ inputs.gates_repo }}
+          ref: ${{ inputs.gates_ref }}
+          path: .platform-gates
+          persist-credentials: false
+
+      - name: Evaluate PR governance policy and auto-label
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          REQUIRE_ISSUE: ${{ inputs.require_issue }}
+          MAX_LINES: ${{ inputs.max_lines }}
+          MAX_FILES: ${{ inputs.max_files }}
+          BLOCK_SUPPRESSIONS: ${{ inputs.block_suppressions }}
+        run: |
+          set -euo pipefail
+          pr_json="${RUNNER_TEMP}/pr.json"
+          files_json="${RUNNER_TEMP}/pr_files.json"
+          report_json="${RUNNER_TEMP}/pr_governance_report.json"
+          summary_md="${RUNNER_TEMP}/pr_governance_summary.md"
+
+          gh api "repos/${REPO}/pulls/${PR_NUMBER}" > "$pr_json"
+          gh api --paginate --slurp "repos/${REPO}/pulls/${PR_NUMBER}/files?per_page=100" \
+            | jq 'add // []' > "$files_json"
+
+          set +e
+          python3 .platform-gates/engine/pr_governance.py \
+            --pr-json "$pr_json" \
+            --files-json "$files_json" \
+            --require-issue "$REQUIRE_ISSUE" \
+            --max-lines "$MAX_LINES" \
+            --max-files "$MAX_FILES" \
+            --block-suppressions "$BLOCK_SUPPRESSIONS" \
+            --output "$report_json" \
+            --summary "$summary_md"
+          gov_rc=$?
+          set -e
+
+          cat "$summary_md" >> "$GITHUB_STEP_SUMMARY"
+          cat "$summary_md"
+
+          # Best-effort auto-labeling (gracefully skipped on fork PRs or missing labels).
+          new_size="$(jq -r '.size_label // empty' "$report_json")"
+          while IFS= read -r old_lb; do
+            case "$old_lb" in
+              size/*)
+                if [ -n "$new_size" ] && [ "$old_lb" != "$new_size" ]; then
+                  encoded="$(python3 -c 'import sys,urllib.parse; print(urllib.parse.quote(sys.argv[1], safe=""))' "$old_lb")"
+                  gh api -X DELETE "repos/${REPO}/issues/${PR_NUMBER}/labels/${encoded}" >/dev/null 2>&1 || true
+                fi
+                ;;
+            esac
+          done < <(jq -r '(.labels // [])[] | .name' "$pr_json")
+
+          add_payload="$(jq '{labels: (.labels_to_add // [])}' "$report_json")"
+          gh api -X POST "repos/${REPO}/issues/${PR_NUMBER}/labels" --input - <<< "$add_payload" >/dev/null 2>&1 || true
+
+          exit "$gov_rc"
