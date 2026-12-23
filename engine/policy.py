@@ -141,7 +141,12 @@ def source_anchor(path: str, start: int, end: int) -> str:
 
 def classify(rule_id: str) -> tuple[str, bool]:
     for prefix, category, file_level in CATEGORIES:
-        if rule_id.startswith(prefix):
+        if (
+            rule_id.startswith(prefix)
+            or rule_id == prefix
+            or rule_id.endswith(f".{prefix}")
+            or f".{prefix}." in rule_id
+        ):
             return category, file_level
     return rule_id, False
 
@@ -675,7 +680,10 @@ def collapse(findings: list[dict]) -> list[dict]:
         if order[finding["verdict"]] < order[current["verdict"]]:
             kept_tools = current["tools"]
             merged[key] = dict(finding, tools=kept_tools)
-        elif SEVERITY_ORDER.index(finding["severity"]) > SEVERITY_ORDER.index(current["severity"]):
+        elif (
+            (SEVERITY_ORDER.index(finding["severity"]) if finding["severity"] in SEVERITY_ORDER else -1)
+            > (SEVERITY_ORDER.index(current["severity"]) if current["severity"] in SEVERITY_ORDER else -1)
+        ):
             current["severity"] = finding["severity"]
     for row in merged.values():
         row["tools"] = sorted(set(row["tools"]))
@@ -717,6 +725,12 @@ def render(rows: list[dict], policy: dict) -> str:
         "| verdict | tool | rule | where | severity | fingerprint | why |",
         "| --- | --- | --- | --- | --- | --- | --- |",
     ]
+    for row in rows:
+        where = f"`{row['path']}`" + (f":{row['line']}" if row["line"] else "")
+        lines.append(
+            f"| {row['verdict']} | {'+'.join(row['tools'])} | `{row['rule']}` | {where} "
+            f"| {row['severity']} | `{row['fingerprint']}` | {row['why']} |"
+        )
     classes: dict[str, int] = {}
     for row in rows:
         name = str(row.get("class") or "")
@@ -729,12 +743,6 @@ def render(rows: list[dict], policy: dict) -> str:
             + ", ".join(f"`{name}` {count}" for name, count in sorted(classes.items()))
             + ". The OS-package cap only applies to `os-pkgs`, so this line is how you "
             "see it matching rather than assuming it does."
-        )
-    for row in rows:
-        where = f"`{row['path']}`" + (f":{row['line']}" if row["line"] else "")
-        lines.append(
-            f"| {row['verdict']} | {'+'.join(row['tools'])} | `{row['rule']}` | {where} "
-            f"| {row['severity']} | `{row['fingerprint']}` | {row['why']} |"
         )
     return "\n".join(lines) + "\n"
 

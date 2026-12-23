@@ -10,27 +10,28 @@ on:
 
 permissions:
   contents: read
+  actions: read
   security-events: write
   pull-requests: read
 
 jobs:
   web-quality:
-    uses: ORG_NAME/platform-gates/.github/workflows/quality-gate.yml@0b9d88ceeaca1f871e5532da6ec633160884928c
+    uses: ORG_NAME/platform-gates/.github/workflows/quality-gate.yml@727b4dfe83c31a773ea5cf68d8da10b1e25a0473
     with:
       stack: node
       working_directory: apps/web
 
   api-quality:
-    uses: ORG_NAME/platform-gates/.github/workflows/quality-gate.yml@0b9d88ceeaca1f871e5532da6ec633160884928c
+    uses: ORG_NAME/platform-gates/.github/workflows/quality-gate.yml@727b4dfe83c31a773ea5cf68d8da10b1e25a0473
     with:
       stack: rust
       working_directory: services/api
 
   security:
-    uses: ORG_NAME/platform-gates/.github/workflows/tier-2.yml@0b9d88ceeaca1f871e5532da6ec633160884928c
+    uses: ORG_NAME/platform-gates/.github/workflows/tier-2.yml@727b4dfe83c31a773ea5cf68d8da10b1e25a0473
     with:
       gates_repo: ORG_NAME/platform-gates
-      gates_ref: 0b9d88ceeaca1f871e5532da6ec633160884928c
+      gates_ref: 727b4dfe83c31a773ea5cf68d8da10b1e25a0473
     secrets:
       DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
       DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}

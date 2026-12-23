@@ -13,10 +13,10 @@ permissions:
 
 jobs:
   pr-governance:
-    uses: ORG_NAME/platform-gates/.github/workflows/pr-governance-gate.yml@c25788c364ba32696eb25556d6d79d5ae378290c
+    uses: ORG_NAME/platform-gates/.github/workflows/pr-governance-gate.yml@727b4dfe83c31a773ea5cf68d8da10b1e25a0473
     with:
       gates_repo: ORG_NAME/platform-gates
-      gates_ref: c25788c364ba32696eb25556d6d79d5ae378290c
+      gates_ref: 727b4dfe83c31a773ea5cf68d8da10b1e25a0473
       require_issue: true
       max_lines: 800
       max_files: 25

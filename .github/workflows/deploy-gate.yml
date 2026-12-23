@@ -73,6 +73,11 @@ on:
         required: false
         type: string
         default: ""
+      aws_ecs_container:
+        description: "Optional AWS ECS container name (defaults to first container)"
+        required: false
+        type: string
+        default: ""
       aws_apprunner_arn:
         description: "AWS App Runner service ARN"
         required: false
@@ -200,7 +205,11 @@ jobs:
           TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          printf '%s' "$TOKEN" | docker login "$REGISTRY" -u "$ACTOR" --password-stdin
+          if [ "$REGISTRY" = "ghcr.io" ]; then
+            printf '%s' "$TOKEN" | docker login "$REGISTRY" -u "$ACTOR" --password-stdin
+          else
+            echo "Skipping GITHUB_TOKEN login for non-GHCR registry: $REGISTRY"
+          fi
 
       - name: Build and push immutable image digest
         id: push
@@ -253,13 +262,14 @@ jobs:
     timeout-minutes: 15
     permissions:
       contents: read
+      packages: read
     steps:
       - name: Deploy attested digest over pinned SSH
         env:
-          DEPLOY_HOST: ${{ inputs.deploy_host }}
-          DEPLOY_USER: ${{ inputs.deploy_user }}
+          DEPLOY_HOST: ${{ inputs.deploy_host || vars.DEPLOY_HOST }}
+          DEPLOY_USER: ${{ inputs.deploy_user || vars.DEPLOY_USER || 'deploy' }}
           DEPLOY_PORT: ${{ inputs.deploy_port }}
-          DEPLOY_APP_DIR: ${{ inputs.deploy_app_dir }}
+          DEPLOY_APP_DIR: ${{ inputs.deploy_app_dir || vars.DEPLOY_APP_DIR || '/srv/app' }}
           DEPLOY_SERVICE_NAME: ${{ inputs.deploy_service_name }}
           DEPLOY_SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
           DEPLOY_SSH_KNOWN_HOSTS: ${{ secrets.DEPLOY_SSH_KNOWN_HOSTS }}
@@ -294,7 +304,7 @@ jobs:
           printf '%s' "$GH_TOKEN" | ssh "${ssh_opts[@]}" "${DEPLOY_USER}@${DEPLOY_HOST}" \
             "docker login $(printf '%q' "$REGISTRY") -u $(printf '%q' "$GH_ACTOR") --password-stdin"
 
-          remote_cmd="set -euo pipefail; cd $(printf '%q' "$DEPLOY_APP_DIR"); export IMAGE_REF=$(printf '%q' "$IMAGE_REF")"
+          remote_cmd="set -eu; trap 'docker logout $(printf '%q' "$REGISTRY") >/dev/null 2>&1 || true' EXIT; cd $(printf '%q' "$DEPLOY_APP_DIR"); printf 'IMAGE_REF=%s\n' $(printf '%q' "$IMAGE_REF") > .env.dark-factory; export IMAGE_REF=$(printf '%q' "$IMAGE_REF")"
           if [ -n "$DEPLOY_SERVICE_NAME" ]; then
             svc="$(printf '%q' "$DEPLOY_SERVICE_NAME")"
             remote_cmd="${remote_cmd}; docker compose pull ${svc}; docker compose up -d --remove-orphans ${svc}"
@@ -319,14 +329,15 @@ jobs:
         uses: aws-actions/configure-aws-credentials@789683517d297d8e6dae7a179e3ab5483a61a739  # v6.3.3
         with:
           role-to-assume: ${{ secrets.AWS_ROLE_ARN }}
-          aws-region: ${{ inputs.aws_region || 'us-east-1' }}
+          aws-region: ${{ inputs.aws_region || vars.AWS_REGION || 'us-east-1' }}
 
       - name: Deploy attested digest to AWS ECS or App Runner
         env:
           AWS_MODE: ${{ inputs.aws_mode }}
-          AWS_ECS_CLUSTER: ${{ inputs.aws_ecs_cluster }}
-          AWS_ECS_SERVICE: ${{ inputs.aws_ecs_service }}
-          AWS_APPRUNNER_ARN: ${{ inputs.aws_apprunner_arn }}
+          AWS_ECS_CLUSTER: ${{ inputs.aws_ecs_cluster || vars.AWS_ECS_CLUSTER }}
+          AWS_ECS_SERVICE: ${{ inputs.aws_ecs_service || vars.AWS_ECS_SERVICE }}
+          AWS_ECS_CONTAINER: ${{ inputs.aws_ecs_container || vars.AWS_ECS_CONTAINER }}
+          AWS_APPRUNNER_ARN: ${{ inputs.aws_apprunner_arn || vars.AWS_APPRUNNER_ARN }}
           IMAGE_REF: ${{ needs.build-and-attest.outputs.image_ref }}
         run: |
           set -euo pipefail
@@ -346,11 +357,19 @@ jobs:
               exit 1
             fi
             td_arn="$(aws ecs describe-services --cluster "$AWS_ECS_CLUSTER" --services "$AWS_ECS_SERVICE" --query 'services[0].taskDefinition' --output text)"
+            if [ -z "$td_arn" ] || [ "$td_arn" = "None" ]; then
+              echo "::error::Could not resolve ECS taskDefinition for ${AWS_ECS_CLUSTER}/${AWS_ECS_SERVICE}."
+              exit 1
+            fi
             new_td_file="${RUNNER_TEMP}/new-td.json"
             aws ecs describe-task-definition --task-definition "$td_arn" --query 'taskDefinition' \
-              | jq --arg img "$IMAGE_REF" '
-                  del(.taskDefinitionArn, .revision, .status, .requiresAttributes, .compatibilities, .registeredAt, .registeredBy)
-                  | .containerDefinitions[0].image = $img
+              | jq --arg img "$IMAGE_REF" --arg cname "${AWS_ECS_CONTAINER:-}" '
+                  del(.taskDefinitionArn, .revision, .status, .requiresAttributes, .compatibilities, .registeredAt, .registeredBy, .deregisteredAt)
+                  | if $cname != "" then
+                      .containerDefinitions = (.containerDefinitions | map(if .name == $cname then .image = $img else . end))
+                    else
+                      .containerDefinitions[0].image = $img
+                    end
                 ' > "$new_td_file"
             new_arn="$(aws ecs register-task-definition --cli-input-json "file://${new_td_file}" --query 'taskDefinition.taskDefinitionArn' --output text)"
             aws ecs update-service --cluster "$AWS_ECS_CLUSTER" --service "$AWS_ECS_SERVICE" --task-definition "$new_arn" --force-new-deployment >/dev/null
@@ -376,8 +395,9 @@ jobs:
 
       - name: Deploy attested digest to Cloud Run
         env:
-          GCP_REGION: ${{ inputs.gcp_region }}
-          GCP_SERVICE_NAME: ${{ inputs.gcp_service_name }}
+          GCP_REGION: ${{ inputs.gcp_region || vars.GCP_REGION }}
+          GCP_SERVICE_NAME: ${{ inputs.gcp_service_name || vars.GCP_SERVICE_NAME }}
+          GCP_PROJECT_ID: ${{ vars.GCP_PROJECT_ID }}
           IMAGE_REF: ${{ needs.build-and-attest.outputs.image_ref }}
         run: |
           set -euo pipefail
@@ -387,10 +407,11 @@ jobs:
               exit 1
             fi
           done
-          gcloud run deploy "$GCP_SERVICE_NAME" \
-            --image "$IMAGE_REF" \
-            --region "$GCP_REGION" \
-            --quiet
+          args=(run deploy "$GCP_SERVICE_NAME" --image "$IMAGE_REF" --region "$GCP_REGION" --quiet)
+          if [ -n "${GCP_PROJECT_ID:-}" ]; then
+            args+=(--project "$GCP_PROJECT_ID")
+          fi
+          gcloud "${args[@]}"
 
   deploy-digitalocean:
     name: deploy (digitalocean)
@@ -454,9 +475,9 @@ jobs:
       - name: Roll out attested digest with kubectl
         env:
           KUBECONFIG_B64: ${{ secrets.KUBECONFIG_B64 }}
-          K8S_NAMESPACE: ${{ inputs.k8s_namespace }}
-          K8S_DEPLOYMENT: ${{ inputs.k8s_deployment }}
-          K8S_CONTAINER: ${{ inputs.k8s_container }}
+          K8S_NAMESPACE: ${{ inputs.k8s_namespace || vars.K8S_NAMESPACE || 'default' }}
+          K8S_DEPLOYMENT: ${{ inputs.k8s_deployment || vars.K8S_DEPLOYMENT }}
+          K8S_CONTAINER: ${{ inputs.k8s_container || vars.K8S_CONTAINER || 'app' }}
           IMAGE_REF: ${{ needs.build-and-attest.outputs.image_ref }}
         run: |
           set -euo pipefail
@@ -467,7 +488,7 @@ jobs:
             fi
           done
           kc_file="${RUNNER_TEMP}/kubeconfig"
-          printf '%s' "$KUBECONFIG_B64" | base64 -d > "$kc_file"
+          printf '%s' "$KUBECONFIG_B64" | tr -d '\r\n ' | base64 -d > "$kc_file"
           chmod 0600 "$kc_file"
           trap 'rm -f "$kc_file"' EXIT
           export KUBECONFIG="$kc_file"
@@ -608,6 +629,7 @@ jobs:
   probe-live:
     name: probe (live health check)
     needs:
+      - build-and-attest
       - deploy-ssh-docker
       - deploy-aws
       - deploy-gcp
@@ -659,7 +681,6 @@ jobs:
       - deploy-webhook
       - probe-live
     if: ${{ failure() }}
-    environment: ${{ inputs.environment }}
     runs-on: ubuntu-latest
     timeout-minutes: 3
     permissions:

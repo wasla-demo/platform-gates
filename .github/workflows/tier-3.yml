@@ -38,7 +38,7 @@ jobs:
       run_code: false
       run_deps: false
       run_image: false
-      publish_sarif: true
+      publish_sarif: ${{ inputs.publish_sarif }}
       policy_path: ${{ inputs.policy_path }}
     secrets:
       DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
