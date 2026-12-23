@@ -66,7 +66,6 @@ jobs:
           STATUS_IN_REVIEW: ${{ inputs.status_in_review }}
           STATUS_DONE: ${{ inputs.status_done }}
         run: |
-          # shellcheck disable=SC2016
           set -euo pipefail
           if [ -z "${PROJECT_URL:-}" ] || [ -z "${GH_TOKEN:-}" ]; then
             echo "Project v2 URL or PROJECT_TOKEN not set; skipping board sync."
@@ -136,6 +135,7 @@ jobs:
             exit 0
           fi
 
+          # shellcheck disable=SC2016
           item_id="$(gh api graphql \
             -f query='mutation($project:ID!,$content:ID!){addProjectV2ItemById(input:{projectId:$project,contentId:$content}){item{id}}}' \
             -f project="$project_id" \
@@ -150,6 +150,7 @@ jobs:
           status_opt_id="$(printf '%s' "$meta_json" | jq -r --arg opt "$target_status" ".data.${root_field}.projectV2.fields.nodes[] | select(.name == \"Status\") | .options[]? | select(.name == \$opt) | .id // empty")"
 
           if [ -n "$status_field_id" ] && [ -n "$status_opt_id" ]; then
+            # shellcheck disable=SC2016
             gh api graphql \
               -f query='mutation($project:ID!,$item:ID!,$field:ID!,$option:String!){updateProjectV2ItemFieldValue(input:{projectId:$project,itemId:$item,fieldId:$field,value:{singleSelectOptionId:$option}}){projectV2Item{id}}}' \
               -f project="$project_id" -f item="$item_id" -f field="$status_field_id" -f option="$status_opt_id" >/dev/null
@@ -159,10 +160,12 @@ jobs:
             owner_field_id="$(printf '%s' "$meta_json" | jq -r ".data.${root_field}.projectV2.fields.nodes[] | select(.name == \"Owner Type\") | .id // empty")"
             owner_opt_id="$(printf '%s' "$meta_json" | jq -r --arg opt "$owner_type" ".data.${root_field}.projectV2.fields.nodes[] | select(.name == \"Owner Type\") | .options[]? | select(.name == \$opt) | .id // empty")"
             if [ -n "$owner_field_id" ] && [ -n "$owner_opt_id" ]; then
+              # shellcheck disable=SC2016
               gh api graphql \
                 -f query='mutation($project:ID!,$item:ID!,$field:ID!,$option:String!){updateProjectV2ItemFieldValue(input:{projectId:$project,itemId:$item,fieldId:$field,value:{singleSelectOptionId:$option}}){projectV2Item{id}}}' \
                 -f project="$project_id" -f item="$item_id" -f field="$owner_field_id" -f option="$owner_opt_id" >/dev/null
             fi
           fi
 
+          # shellcheck disable=SC2016
           echo "Updated Project v2 item to Status='${target_status}'${owner_type:+ (Owner Type='${owner_type}')}." >> "$GITHUB_STEP_SUMMARY"
