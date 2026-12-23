@@ -290,6 +290,7 @@ jobs:
           trap 'rm -rf "$ssh_dir"' EXIT
 
           ssh_opts=(-i "${ssh_dir}/id_ed25519" -p "$DEPLOY_PORT" -o StrictHostKeyChecking=yes -o "UserKnownHostsFile=${ssh_dir}/known_hosts" -o BatchMode=yes)
+          # shellcheck disable=SC2029
           printf '%s' "$GH_TOKEN" | ssh "${ssh_opts[@]}" "${DEPLOY_USER}@${DEPLOY_HOST}" \
             "docker login $(printf '%q' "$REGISTRY") -u $(printf '%q' "$GH_ACTOR") --password-stdin"
 
@@ -300,6 +301,7 @@ jobs:
           else
             remote_cmd="${remote_cmd}; docker compose pull; docker compose up -d --remove-orphans"
           fi
+          # shellcheck disable=SC2029
           ssh "${ssh_opts[@]}" "${DEPLOY_USER}@${DEPLOY_HOST}" "$remote_cmd"
 
   deploy-aws:
@@ -541,6 +543,7 @@ jobs:
               exit 1
               ;;
           esac
+          # shellcheck disable=SC2016
           if printf '%s' "$CLOUDFLARE_COMMAND" | grep -qE '[;&|`$()<>]'; then
             echo "::error::cloudflare_command contains disallowed shell metacharacters."
             exit 1
