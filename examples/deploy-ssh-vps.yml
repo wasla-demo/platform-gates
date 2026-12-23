@@ -1,0 +1,30 @@
+name: deploy
+
+# Deploy to any Linux VPS (Hetzner, Vultr, DigitalOcean Droplet, AWS EC2, Linode)
+# via pinned SSH + immutable GHCR @sha256 digest.
+# Replace ORG_NAME and pin the exact 40-char commit SHA of platform-gates.
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  packages: write
+  id-token: write
+  attestations: write
+
+jobs:
+  deploy:
+    uses: ORG_NAME/platform-gates/.github/workflows/deploy-gate.yml@cf893719b2eb210a7b2baee7089bddc7375306cf
+    with:
+      provider: ssh-docker
+      environment: production
+      deploy_host: app.example.com
+      deploy_user: deploy
+      deploy_app_dir: /srv/app
+      health_url: https://app.example.com/health
+    secrets:
+      DEPLOY_SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+      DEPLOY_SSH_KNOWN_HOSTS: ${{ secrets.DEPLOY_SSH_KNOWN_HOSTS }}
+      ALERT_WEBHOOK_URL: ${{ secrets.ALERT_WEBHOOK_URL }}

@@ -1,0 +1,695 @@
+name: deploy-gate
+
+# Provider-agnostic Dark Factory post-merge delivery workflow.
+# Runs ONLY on push to main or workflow_dispatch (never on pull_request).
+#
+# Architecture:
+#   [1] build-and-attest  -> builds container image once, pushes to GHCR, records SLSA provenance
+#   [2] deploy-<provider> -> deploys the exact attested @sha256 digest inside a protected GitHub Environment
+#   [3] probe-live        -> optional HTTP 2xx health probe against the live service
+#   [4] alert-on-failure  -> optional webhook alert if build, deploy, or probe fails
+#
+# Pass only provider-specific secrets explicitly and always pin action SHAs.
+
+on:
+  workflow_call:
+    inputs:
+      provider:
+        description: "Deploy target: ssh-docker | aws | gcp | digitalocean | kubernetes | coolify | cloudflare | webhook"
+        required: true
+        type: string
+      environment:
+        description: "GitHub Environment name protecting deploy credentials"
+        required: false
+        type: string
+        default: "production"
+      build_image:
+        description: "Build, push, and attest a container image before deploying"
+        required: false
+        type: boolean
+        default: true
+      dockerfile:
+        description: "Path to Dockerfile relative to working_directory"
+        required: false
+        type: string
+        default: "Dockerfile"
+      working_directory:
+        description: "Working directory for Docker build or Cloudflare deploy"
+        required: false
+        type: string
+        default: "."
+      registry:
+        description: "Container registry host"
+        required: false
+        type: string
+        default: "ghcr.io"
+      image_name:
+        description: "Optional image path (defaults to lowercase github.repository)"
+        required: false
+        type: string
+        default: ""
+      health_url:
+        description: "Optional live HTTP(S) health URL probed after deployment"
+        required: false
+        type: string
+        default: ""
+      aws_mode:
+        description: "AWS deploy target: ecs | apprunner"
+        required: false
+        type: string
+        default: "ecs"
+      aws_region:
+        description: "AWS region (e.g. us-east-1, eu-central-1)"
+        required: false
+        type: string
+        default: ""
+      aws_ecs_cluster:
+        description: "AWS ECS cluster name"
+        required: false
+        type: string
+        default: ""
+      aws_ecs_service:
+        description: "AWS ECS service name"
+        required: false
+        type: string
+        default: ""
+      aws_apprunner_arn:
+        description: "AWS App Runner service ARN"
+        required: false
+        type: string
+        default: ""
+      gcp_region:
+        description: "GCP Cloud Run region (e.g. us-central1, europe-west1)"
+        required: false
+        type: string
+        default: ""
+      gcp_service_name:
+        description: "GCP Cloud Run service name"
+        required: false
+        type: string
+        default: ""
+      deploy_host:
+        description: "Target VPS hostname/IP for ssh-docker (Hetzner, Vultr, DO Droplet, EC2, etc.)"
+        required: false
+        type: string
+        default: ""
+      deploy_user:
+        description: "SSH user for ssh-docker"
+        required: false
+        type: string
+        default: "deploy"
+      deploy_port:
+        description: "SSH port for ssh-docker"
+        required: false
+        type: string
+        default: "22"
+      deploy_app_dir:
+        description: "Remote directory containing docker-compose.yml"
+        required: false
+        type: string
+        default: "/srv/app"
+      deploy_service_name:
+        description: "Optional docker compose service name (empty deploys all services)"
+        required: false
+        type: string
+        default: "app"
+      k8s_namespace:
+        description: "Kubernetes namespace"
+        required: false
+        type: string
+        default: "default"
+      k8s_deployment:
+        description: "Kubernetes deployment name"
+        required: false
+        type: string
+        default: ""
+      k8s_container:
+        description: "Kubernetes container name"
+        required: false
+        type: string
+        default: "app"
+      cloudflare_command:
+        description: "Wrangler deploy command (must start with wrangler or npx --yes wrangler)"
+        required: false
+        type: string
+        default: "npx --yes wrangler deploy"
+    secrets:
+      DEPLOY_SSH_KEY:
+        required: false
+      DEPLOY_SSH_KNOWN_HOSTS:
+        required: false
+      AWS_ROLE_ARN:
+        required: false
+      GCP_WORKLOAD_IDENTITY_PROVIDER:
+        required: false
+      GCP_SERVICE_ACCOUNT:
+        required: false
+      DIGITALOCEAN_ACCESS_TOKEN:
+        required: false
+      DO_APP_ID:
+        required: false
+      KUBECONFIG_B64:
+        required: false
+      COOLIFY_URL:
+        required: false
+      COOLIFY_APP_UUID:
+        required: false
+      COOLIFY_TOKEN:
+        required: false
+      CLOUDFLARE_API_TOKEN:
+        required: false
+      CLOUDFLARE_ACCOUNT_ID:
+        required: false
+      DEPLOY_WEBHOOK_URL:
+        required: false
+      DEPLOY_WEBHOOK_TOKEN:
+        required: false
+      ALERT_WEBHOOK_URL:
+        required: false
+
+permissions:
+  contents: read
+
+jobs:
+  build-and-attest:
+    name: build & attest (oci digest)
+    if: ${{ inputs.build_image && inputs.provider != 'cloudflare' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    permissions:
+      contents: read
+      packages: write
+      id-token: write
+      attestations: write
+    outputs:
+      image_ref: ${{ steps.push.outputs.image_ref }}
+      image_digest: ${{ steps.push.outputs.image_digest }}
+      image_name: ${{ steps.push.outputs.image_name }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f  # v3
+
+      - name: Log in to container registry
+        env:
+          REGISTRY: ${{ inputs.registry }}
+          ACTOR: ${{ github.actor }}
+          TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          printf '%s' "$TOKEN" | docker login "$REGISTRY" -u "$ACTOR" --password-stdin
+
+      - name: Build and push immutable image digest
+        id: push
+        env:
+          REGISTRY: ${{ inputs.registry }}
+          IMAGE_INPUT: ${{ inputs.image_name }}
+          REPO: ${{ github.repository }}
+          SHA: ${{ github.sha }}
+          WORKDIR: ${{ inputs.working_directory }}
+          DOCKERFILE: ${{ inputs.dockerfile }}
+        run: |
+          set -euo pipefail
+          raw_name="${IMAGE_INPUT:-$REPO}"
+          image_lower="$(printf '%s' "$raw_name" | tr '[:upper:]' '[:lower:]')"
+          short_sha="$(printf '%s' "$SHA" | cut -c1-12)"
+          full_name="${REGISTRY}/${image_lower}"
+          tag_ref="${full_name}:sha-${short_sha}"
+          meta_file="${RUNNER_TEMP}/image-meta.json"
+          docker buildx build \
+            --file "${WORKDIR}/${DOCKERFILE}" \
+            --tag "$tag_ref" \
+            --metadata-file "$meta_file" \
+            --push \
+            "$WORKDIR"
+          digest="$(jq -r '."containerimage.digest" // empty' "$meta_file")"
+          if [ -z "$digest" ]; then
+            echo "::error::Failed to extract containerimage.digest from build metadata."
+            exit 1
+          fi
+          {
+            echo "image_name=$full_name"
+            echo "image_digest=$digest"
+            echo "image_ref=${full_name}@${digest}"
+          } >> "$GITHUB_OUTPUT"
+          echo "Built and pushed: ${full_name}@${digest}"
+
+      - name: Attest SLSA build provenance
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8  # v4.2.2
+        with:
+          subject-name: ${{ steps.push.outputs.image_name }}
+          subject-digest: ${{ steps.push.outputs.image_digest }}
+          push-to-registry: true
+
+  deploy-ssh-docker:
+    name: deploy (ssh-docker)
+    needs: [build-and-attest]
+    if: ${{ !failure() && !cancelled() && inputs.provider == 'ssh-docker' }}
+    environment: ${{ inputs.environment }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - name: Deploy attested digest over pinned SSH
+        env:
+          DEPLOY_HOST: ${{ inputs.deploy_host }}
+          DEPLOY_USER: ${{ inputs.deploy_user }}
+          DEPLOY_PORT: ${{ inputs.deploy_port }}
+          DEPLOY_APP_DIR: ${{ inputs.deploy_app_dir }}
+          DEPLOY_SERVICE_NAME: ${{ inputs.deploy_service_name }}
+          DEPLOY_SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+          DEPLOY_SSH_KNOWN_HOSTS: ${{ secrets.DEPLOY_SSH_KNOWN_HOSTS }}
+          IMAGE_REF: ${{ needs.build-and-attest.outputs.image_ref }}
+          REGISTRY: ${{ inputs.registry }}
+          GH_ACTOR: ${{ github.actor }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          for var in DEPLOY_HOST DEPLOY_USER DEPLOY_PORT DEPLOY_APP_DIR DEPLOY_SSH_KEY DEPLOY_SSH_KNOWN_HOSTS IMAGE_REF; do
+            if [ -z "${!var:-}" ]; then
+              echo "::error::Missing required setting or secret: $var"
+              exit 1
+            fi
+          done
+          case "$DEPLOY_PORT" in
+            ''|*[!0-9]*)
+              echo "::error::DEPLOY_PORT must be numeric."
+              exit 1
+              ;;
+          esac
+          ssh_dir="${RUNNER_TEMP}/ssh"
+          install -d -m 0700 "$ssh_dir"
+          printf '%s\n' "$DEPLOY_SSH_KEY" > "${ssh_dir}/id_ed25519"
+          chmod 0600 "${ssh_dir}/id_ed25519"
+          printf '%s\n' "$DEPLOY_SSH_KNOWN_HOSTS" > "${ssh_dir}/known_hosts"
+          chmod 0644 "${ssh_dir}/known_hosts"
+          trap 'rm -rf "$ssh_dir"' EXIT
+
+          ssh_opts=(-i "${ssh_dir}/id_ed25519" -p "$DEPLOY_PORT" -o StrictHostKeyChecking=yes -o "UserKnownHostsFile=${ssh_dir}/known_hosts" -o BatchMode=yes)
+          # shellcheck disable=SC2029
+          printf '%s' "$GH_TOKEN" | ssh "${ssh_opts[@]}" "${DEPLOY_USER}@${DEPLOY_HOST}" \
+            "docker login $(printf '%q' "$REGISTRY") -u $(printf '%q' "$GH_ACTOR") --password-stdin"
+
+          remote_cmd="set -euo pipefail; cd $(printf '%q' "$DEPLOY_APP_DIR"); export IMAGE_REF=$(printf '%q' "$IMAGE_REF")"
+          if [ -n "$DEPLOY_SERVICE_NAME" ]; then
+            svc="$(printf '%q' "$DEPLOY_SERVICE_NAME")"
+            remote_cmd="${remote_cmd}; docker compose pull ${svc}; docker compose up -d --remove-orphans ${svc}"
+          else
+            remote_cmd="${remote_cmd}; docker compose pull; docker compose up -d --remove-orphans"
+          fi
+          # shellcheck disable=SC2029
+          ssh "${ssh_opts[@]}" "${DEPLOY_USER}@${DEPLOY_HOST}" "$remote_cmd"
+
+  deploy-aws:
+    name: deploy (aws)
+    needs: [build-and-attest]
+    if: ${{ !failure() && !cancelled() && inputs.provider == 'aws' }}
+    environment: ${{ inputs.environment }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - name: Configure AWS credentials via keyless OIDC
+        uses: aws-actions/configure-aws-credentials@789683517d297d8e6dae7a179e3ab5483a61a739  # v6.3.3
+        with:
+          role-to-assume: ${{ secrets.AWS_ROLE_ARN }}
+          aws-region: ${{ inputs.aws_region || 'us-east-1' }}
+
+      - name: Deploy attested digest to AWS ECS or App Runner
+        env:
+          AWS_MODE: ${{ inputs.aws_mode }}
+          AWS_ECS_CLUSTER: ${{ inputs.aws_ecs_cluster }}
+          AWS_ECS_SERVICE: ${{ inputs.aws_ecs_service }}
+          AWS_APPRUNNER_ARN: ${{ inputs.aws_apprunner_arn }}
+          IMAGE_REF: ${{ needs.build-and-attest.outputs.image_ref }}
+        run: |
+          set -euo pipefail
+          if [ -z "${IMAGE_REF:-}" ]; then
+            echo "::error::IMAGE_REF is empty; container build must succeed before AWS deploy."
+            exit 1
+          fi
+          if [ "$AWS_MODE" = "apprunner" ]; then
+            if [ -z "${AWS_APPRUNNER_ARN:-}" ]; then
+              echo "::error::aws_apprunner_arn is required when aws_mode is apprunner."
+              exit 1
+            fi
+            aws apprunner start-deployment --service-arn "$AWS_APPRUNNER_ARN"
+          else
+            if [ -z "${AWS_ECS_CLUSTER:-}" ] || [ -z "${AWS_ECS_SERVICE:-}" ]; then
+              echo "::error::aws_ecs_cluster and aws_ecs_service are required when aws_mode is ecs."
+              exit 1
+            fi
+            td_arn="$(aws ecs describe-services --cluster "$AWS_ECS_CLUSTER" --services "$AWS_ECS_SERVICE" --query 'services[0].taskDefinition' --output text)"
+            new_td_file="${RUNNER_TEMP}/new-td.json"
+            aws ecs describe-task-definition --task-definition "$td_arn" --query 'taskDefinition' \
+              | jq --arg img "$IMAGE_REF" '
+                  del(.taskDefinitionArn, .revision, .status, .requiresAttributes, .compatibilities, .registeredAt, .registeredBy)
+                  | .containerDefinitions[0].image = $img
+                ' > "$new_td_file"
+            new_arn="$(aws ecs register-task-definition --cli-input-json "file://${new_td_file}" --query 'taskDefinition.taskDefinitionArn' --output text)"
+            aws ecs update-service --cluster "$AWS_ECS_CLUSTER" --service "$AWS_ECS_SERVICE" --task-definition "$new_arn" --force-new-deployment >/dev/null
+            aws ecs wait services-stable --cluster "$AWS_ECS_CLUSTER" --services "$AWS_ECS_SERVICE"
+          fi
+
+  deploy-gcp:
+    name: deploy (gcp)
+    needs: [build-and-attest]
+    if: ${{ !failure() && !cancelled() && inputs.provider == 'gcp' }}
+    environment: ${{ inputs.environment }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - name: Authenticate to Google Cloud via keyless Workload Identity OIDC
+        uses: google-github-actions/auth@9f7340860df7cdfaba9f643d21e26ff0024a5e77  # v3.1.0
+        with:
+          workload_identity_provider: ${{ secrets.GCP_WORKLOAD_IDENTITY_PROVIDER }}
+          service_account: ${{ secrets.GCP_SERVICE_ACCOUNT }}
+
+      - name: Deploy attested digest to Cloud Run
+        env:
+          GCP_REGION: ${{ inputs.gcp_region }}
+          GCP_SERVICE_NAME: ${{ inputs.gcp_service_name }}
+          IMAGE_REF: ${{ needs.build-and-attest.outputs.image_ref }}
+        run: |
+          set -euo pipefail
+          for var in GCP_REGION GCP_SERVICE_NAME IMAGE_REF; do
+            if [ -z "${!var:-}" ]; then
+              echo "::error::Missing required GCP deploy input: $var"
+              exit 1
+            fi
+          done
+          gcloud run deploy "$GCP_SERVICE_NAME" \
+            --image "$IMAGE_REF" \
+            --region "$GCP_REGION" \
+            --quiet
+
+  deploy-digitalocean:
+    name: deploy (digitalocean)
+    needs: [build-and-attest]
+    if: ${{ !failure() && !cancelled() && inputs.provider == 'digitalocean' }}
+    environment: ${{ inputs.environment }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    steps:
+      - name: Trigger DigitalOcean App Platform deployment
+        env:
+          DO_TOKEN: ${{ secrets.DIGITALOCEAN_ACCESS_TOKEN }}
+          DO_APP_ID: ${{ secrets.DO_APP_ID }}
+        run: |
+          set -euo pipefail
+          if [ -z "${DO_TOKEN:-}" ] || [ -z "${DO_APP_ID:-}" ]; then
+            echo "::error::DIGITALOCEAN_ACCESS_TOKEN and DO_APP_ID are required."
+            exit 1
+          fi
+          resp="$(curl -fsS --max-time 60 -X POST \
+            -H "Authorization: Bearer ${DO_TOKEN}" \
+            -H "Content-Type: application/json" \
+            -d '{"force_build":false}' \
+            "https://api.digitalocean.com/v2/apps/${DO_APP_ID}/deployments")"
+          dep_id="$(printf '%s' "$resp" | jq -r '.deployment.id // empty')"
+          if [ -z "$dep_id" ]; then
+            echo "::error::DigitalOcean API did not return a deployment ID."
+            exit 1
+          fi
+          echo "DigitalOcean deployment triggered: $dep_id"
+          for _ in $(seq 1 30); do
+            phase="$(curl -fsS --max-time 30 \
+              -H "Authorization: Bearer ${DO_TOKEN}" \
+              "https://api.digitalocean.com/v2/apps/${DO_APP_ID}/deployments/${dep_id}" \
+              | jq -r '.deployment.phase // empty')"
+            echo "phase=${phase}"
+            case "$phase" in
+              ACTIVE) exit 0 ;;
+              ERROR|CANCELED|SUPERSEDED)
+                echo "::error::DigitalOcean deployment ended in phase: $phase"
+                exit 1
+                ;;
+            esac
+            sleep 15
+          done
+          echo "::error::Timed out waiting for DigitalOcean deployment to reach ACTIVE."
+          exit 1
+
+  deploy-kubernetes:
+    name: deploy (kubernetes)
+    needs: [build-and-attest]
+    if: ${{ !failure() && !cancelled() && inputs.provider == 'kubernetes' }}
+    environment: ${{ inputs.environment }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - name: Roll out attested digest with kubectl
+        env:
+          KUBECONFIG_B64: ${{ secrets.KUBECONFIG_B64 }}
+          K8S_NAMESPACE: ${{ inputs.k8s_namespace }}
+          K8S_DEPLOYMENT: ${{ inputs.k8s_deployment }}
+          K8S_CONTAINER: ${{ inputs.k8s_container }}
+          IMAGE_REF: ${{ needs.build-and-attest.outputs.image_ref }}
+        run: |
+          set -euo pipefail
+          for var in KUBECONFIG_B64 K8S_NAMESPACE K8S_DEPLOYMENT K8S_CONTAINER IMAGE_REF; do
+            if [ -z "${!var:-}" ]; then
+              echo "::error::Missing required Kubernetes deploy setting/secret: $var"
+              exit 1
+            fi
+          done
+          kc_file="${RUNNER_TEMP}/kubeconfig"
+          printf '%s' "$KUBECONFIG_B64" | base64 -d > "$kc_file"
+          chmod 0600 "$kc_file"
+          trap 'rm -f "$kc_file"' EXIT
+          export KUBECONFIG="$kc_file"
+          kubectl -n "$K8S_NAMESPACE" set image "deployment/${K8S_DEPLOYMENT}" "${K8S_CONTAINER}=${IMAGE_REF}"
+          kubectl -n "$K8S_NAMESPACE" rollout status "deployment/${K8S_DEPLOYMENT}" --timeout=300s
+
+  deploy-coolify:
+    name: deploy (coolify)
+    needs: [build-and-attest]
+    if: ${{ !failure() && !cancelled() && inputs.provider == 'coolify' }}
+    environment: ${{ inputs.environment }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - name: Trigger Coolify deployment via API
+        env:
+          COOLIFY_URL: ${{ secrets.COOLIFY_URL }}
+          COOLIFY_APP_UUID: ${{ secrets.COOLIFY_APP_UUID }}
+          COOLIFY_TOKEN: ${{ secrets.COOLIFY_TOKEN }}
+        run: |
+          set -euo pipefail
+          for var in COOLIFY_URL COOLIFY_APP_UUID COOLIFY_TOKEN; do
+            if [ -z "${!var:-}" ]; then
+              echo "::error::Missing required Coolify secret: $var"
+              exit 1
+            fi
+          done
+          case "$COOLIFY_URL" in
+            https://*|http://*) ;;
+            *)
+              echo "::error::COOLIFY_URL must start with https:// or http://"
+              exit 1
+              ;;
+          esac
+          base="${COOLIFY_URL%/}"
+          curl -fsS --max-time 60 -X POST \
+            -H "Authorization: Bearer ${COOLIFY_TOKEN}" \
+            -H "Accept: application/json" \
+            "${base}/api/v1/deploy?uuid=${COOLIFY_APP_UUID}&force=true" > /dev/null
+          echo "Triggered Coolify deployment successfully."
+
+  deploy-cloudflare:
+    name: deploy (cloudflare)
+    if: ${{ inputs.provider == 'cloudflare' }}
+    environment: ${{ inputs.environment }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Deploy with Wrangler
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          CLOUDFLARE_COMMAND: ${{ inputs.cloudflare_command }}
+          WORKDIR: ${{ inputs.working_directory }}
+        run: |
+          set -euo pipefail
+          if [ -z "${CLOUDFLARE_API_TOKEN:-}" ] || [ -z "${CLOUDFLARE_ACCOUNT_ID:-}" ]; then
+            echo "::error::CLOUDFLARE_API_TOKEN and CLOUDFLARE_ACCOUNT_ID are required."
+            exit 1
+          fi
+          case "$CLOUDFLARE_COMMAND" in
+            "npx --yes wrangler "*|"wrangler "*) ;;
+            *)
+              echo "::error::cloudflare_command must start with 'npx --yes wrangler ' or 'wrangler '."
+              exit 1
+              ;;
+          esac
+          # shellcheck disable=SC2016
+          if printf '%s' "$CLOUDFLARE_COMMAND" | grep -qE '[;&|`$()<>]'; then
+            echo "::error::cloudflare_command contains disallowed shell metacharacters."
+            exit 1
+          fi
+          cd "$WORKDIR"
+          read -r -a cmd_args <<< "$CLOUDFLARE_COMMAND"
+          "${cmd_args[@]}"
+
+  deploy-webhook:
+    name: deploy (webhook)
+    needs: [build-and-attest]
+    if: ${{ !failure() && !cancelled() && inputs.provider == 'webhook' }}
+    environment: ${{ inputs.environment }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - name: Send authenticated webhook deployment payload
+        env:
+          DEPLOY_WEBHOOK_URL: ${{ secrets.DEPLOY_WEBHOOK_URL }}
+          DEPLOY_WEBHOOK_TOKEN: ${{ secrets.DEPLOY_WEBHOOK_TOKEN }}
+          REPO: ${{ github.repository }}
+          SHA: ${{ github.sha }}
+          REF: ${{ github.ref }}
+          IMAGE_REF: ${{ needs.build-and-attest.outputs.image_ref }}
+          IMAGE_DIGEST: ${{ needs.build-and-attest.outputs.image_digest }}
+        run: |
+          set -euo pipefail
+          if [ -z "${DEPLOY_WEBHOOK_URL:-}" ]; then
+            echo "::error::DEPLOY_WEBHOOK_URL is required for webhook deployments."
+            exit 1
+          fi
+          case "$DEPLOY_WEBHOOK_URL" in
+            https://*|http://*) ;;
+            *)
+              echo "::error::DEPLOY_WEBHOOK_URL must start with https:// or http://"
+              exit 1
+              ;;
+          esac
+          payload="$(jq -n \
+            --arg repo "$REPO" \
+            --arg sha "$SHA" \
+            --arg ref "$REF" \
+            --arg image_ref "${IMAGE_REF:-}" \
+            --arg image_digest "${IMAGE_DIGEST:-}" \
+            '{repository:$repo, sha:$sha, ref:$ref, image_ref:$image_ref, image_digest:$image_digest}')"
+          if [ -n "${DEPLOY_WEBHOOK_TOKEN:-}" ]; then
+            curl -fsS --max-time 60 -X POST \
+              -H "Content-Type: application/json" \
+              -H "Authorization: Bearer ${DEPLOY_WEBHOOK_TOKEN}" \
+              -d "$payload" \
+              "$DEPLOY_WEBHOOK_URL" > /dev/null
+          else
+            curl -fsS --max-time 60 -X POST \
+              -H "Content-Type: application/json" \
+              -d "$payload" \
+              "$DEPLOY_WEBHOOK_URL" > /dev/null
+          fi
+          echo "Webhook deployment request accepted."
+
+  probe-live:
+    name: probe (live health check)
+    needs:
+      - deploy-ssh-docker
+      - deploy-aws
+      - deploy-gcp
+      - deploy-digitalocean
+      - deploy-kubernetes
+      - deploy-coolify
+      - deploy-cloudflare
+      - deploy-webhook
+    if: ${{ !failure() && !cancelled() && inputs.health_url != '' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - name: Poll live health endpoint
+        env:
+          HEALTH_URL: ${{ inputs.health_url }}
+        run: |
+          set -euo pipefail
+          case "$HEALTH_URL" in
+            https://*|http://*) ;;
+            *)
+              echo "::error::health_url must start with https:// or http://"
+              exit 1
+              ;;
+          esac
+          for attempt in $(seq 1 12); do
+            code="$(curl -sS -o /dev/null -w '%{http_code}' --max-time 15 "$HEALTH_URL" || true)"
+            echo "Attempt ${attempt}/12: HTTP ${code}"
+            case "$code" in
+              2[0-9][0-9]) exit 0 ;;
+            esac
+            sleep 10
+          done
+          echo "::error::Live health check did not return HTTP 2xx after 12 attempts."
+          exit 1
+
+  alert-on-failure:
+    name: alert (deploy failure)
+    needs:
+      - build-and-attest
+      - deploy-ssh-docker
+      - deploy-aws
+      - deploy-gcp
+      - deploy-digitalocean
+      - deploy-kubernetes
+      - deploy-coolify
+      - deploy-cloudflare
+      - deploy-webhook
+      - probe-live
+    if: ${{ failure() }}
+    environment: ${{ inputs.environment }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    permissions:
+      contents: read
+    steps:
+      - name: Post failure alert if ALERT_WEBHOOK_URL is set
+        env:
+          ALERT_WEBHOOK_URL: ${{ secrets.ALERT_WEBHOOK_URL }}
+          REPO: ${{ github.repository }}
+          SHA: ${{ github.sha }}
+          PROVIDER: ${{ inputs.provider }}
+          RUN_ID: ${{ github.run_id }}
+          SERVER_URL: ${{ github.server_url }}
+        run: |
+          set -euo pipefail
+          if [ -z "${ALERT_WEBHOOK_URL:-}" ]; then
+            echo "No ALERT_WEBHOOK_URL configured; skipping alert."
+            exit 0
+          fi
+          case "$ALERT_WEBHOOK_URL" in
+            https://*|http://*) ;;
+            *)
+              echo "::warning::ALERT_WEBHOOK_URL does not start with http(s)://; skipping."
+              exit 0
+              ;;
+          esac
+          run_url="${SERVER_URL}/${REPO}/actions/runs/${RUN_ID}"
+          msg="Dark Factory deploy failed for ${REPO}@${SHA} (provider=${PROVIDER}): ${run_url}"
+          payload="$(jq -n --arg text "$msg" '{text:$text}')"
+          curl -fsS --max-time 20 -X POST \
+            -H "Content-Type: application/json" \
+            -d "$payload" \
+            "$ALERT_WEBHOOK_URL" > /dev/null || echo "::warning::Alert webhook delivery failed."

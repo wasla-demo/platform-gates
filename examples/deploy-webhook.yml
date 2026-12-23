@@ -1,0 +1,26 @@
+name: deploy
+
+# Deploy via authenticated webhook (Dokploy, Render, Railway, Fly.io, Vercel, Portainer, Custom).
+# Replace ORG_NAME and pin the exact 40-char commit SHA of platform-gates.
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  packages: write
+  id-token: write
+  attestations: write
+
+jobs:
+  deploy:
+    uses: ORG_NAME/platform-gates/.github/workflows/deploy-gate.yml@cf893719b2eb210a7b2baee7089bddc7375306cf
+    with:
+      provider: webhook
+      environment: production
+      health_url: https://app.example.com/health
+    secrets:
+      DEPLOY_WEBHOOK_URL: ${{ secrets.DEPLOY_WEBHOOK_URL }}
+      DEPLOY_WEBHOOK_TOKEN: ${{ secrets.DEPLOY_WEBHOOK_TOKEN }}
+      ALERT_WEBHOOK_URL: ${{ secrets.ALERT_WEBHOOK_URL }}

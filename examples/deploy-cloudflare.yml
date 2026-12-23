@@ -1,0 +1,25 @@
+name: deploy
+
+# Deploy Workers or Pages to Cloudflare (no Docker image required).
+# Replace ORG_NAME and pin the exact 40-char commit SHA of platform-gates.
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  deploy:
+    uses: ORG_NAME/platform-gates/.github/workflows/deploy-gate.yml@cf893719b2eb210a7b2baee7089bddc7375306cf
+    with:
+      provider: cloudflare
+      environment: production
+      build_image: false
+      cloudflare_command: npx --yes wrangler deploy
+      health_url: https://app.example.com/health
+    secrets:
+      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+      CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+      ALERT_WEBHOOK_URL: ${{ secrets.ALERT_WEBHOOK_URL }}
