@@ -80,6 +80,9 @@ on:
         required: false
       DOCKERHUB_TOKEN:
         required: false
+      GATES_READ_TOKEN:
+        description: "Optional read-only token when platform-gates is a private repository"
+        required: false
 
 permissions:
   contents: read
@@ -232,6 +235,7 @@ jobs:
           repository: ${{ inputs.gates_repo }}
           ref: ${{ inputs.gates_ref }}
           path: .platform-gates
+          token: ${{ secrets.GATES_READ_TOKEN || github.token }}
           persist-credentials: false
 
       - name: Log in to Docker Hub when configured
@@ -304,6 +308,7 @@ jobs:
           repository: ${{ inputs.gates_repo }}
           ref: ${{ inputs.gates_ref }}
           path: .platform-gates
+          token: ${{ secrets.GATES_READ_TOKEN || github.token }}
           persist-credentials: false
 
       - name: Resolve pinned Trivy DB digest
@@ -446,6 +451,7 @@ jobs:
           repository: ${{ inputs.gates_repo }}
           ref: ${{ inputs.gates_ref }}
           path: .platform-gates
+          token: ${{ secrets.GATES_READ_TOKEN || github.token }}
           persist-credentials: false
 
       - name: Resolve pinned Trivy DB digest
@@ -636,6 +642,7 @@ jobs:
           repository: ${{ inputs.gates_repo }}
           ref: ${{ inputs.gates_ref }}
           path: .platform-gates
+          token: ${{ secrets.GATES_READ_TOKEN || github.token }}
           persist-credentials: false
 
       - name: Verify pinned digests are unexpired and single-source
@@ -666,6 +673,7 @@ jobs:
           repository: ${{ inputs.gates_repo }}
           ref: ${{ inputs.gates_ref }}
           path: .platform-gates
+          token: ${{ secrets.GATES_READ_TOKEN || github.token }}
           persist-credentials: false
 
       - name: Refuse to decide unless every enabled scanner succeeded (Fail-Closed)
