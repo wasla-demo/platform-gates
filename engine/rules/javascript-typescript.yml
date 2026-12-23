@@ -43,7 +43,11 @@ rules:
     - Command Injection
 
 - id: js.security.audit.react-dangerously-set-innerhtml
-  pattern: dangerouslySetInnerHTML={{...}}
+  pattern-either:
+  - pattern: '<$TAG dangerouslySetInnerHTML={{ __html: $VAL }} />'
+  - pattern: '<$TAG dangerouslySetInnerHTML={{ __html: $VAL }}>...</$TAG>'
+  - pattern: '<$TAG dangerouslySetInnerHTML={$VAL} />'
+  - pattern: '<$TAG dangerouslySetInnerHTML={$VAL}>...</$TAG>'
   message: >-
     Detected dangerouslySetInnerHTML in React/Next.js. Ensure content is strictly
     sanitized (e.g. DOMPurify) or render safe JSX elements instead.
