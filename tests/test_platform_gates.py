@@ -530,6 +530,20 @@ class TestCentralEngine(unittest.TestCase):
                 chk = subprocess.run(["git", "-C", str(ROOT), "cat-file", "-e", f"{sha}:{rel_wf}"], capture_output=True)
                 self.assertEqual(chk.returncode, 0, f"{ex.name} pins {sha} which lacks {rel_wf}")
 
+    def test_private_gates_read_token_wired_across_workflows(self) -> None:
+        for wf_name in ("security-gate.yml", "pr-governance-gate.yml", "tier-1.yml", "tier-2.yml", "tier-3.yml"):
+            txt = (WORKFLOWS_DIR / wf_name).read_text(encoding="utf-8")
+            self.assertIn("GATES_READ_TOKEN:", txt, f"{wf_name} missing optional GATES_READ_TOKEN")
+        for wf_name in ("security-gate.yml", "pr-governance-gate.yml"):
+            txt = (WORKFLOWS_DIR / wf_name).read_text(encoding="utf-8")
+            self.assertIn("token: ${{ secrets.GATES_READ_TOKEN || github.token }}", txt, f"{wf_name} missing checkout token fallback")
+            # Ensure every gates_repo checkout passes the fallback token
+            self.assertEqual(
+                txt.count("repository: ${{ inputs.gates_repo }}"),
+                txt.count("token: ${{ secrets.GATES_READ_TOKEN || github.token }}"),
+                f"{wf_name} has a gates_repo checkout without GATES_READ_TOKEN fallback",
+            )
+
 
 if __name__ == "__main__":
     unittest.main()
