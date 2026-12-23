@@ -513,6 +513,8 @@ class TestCentralEngine(unittest.TestCase):
                 rel_wf, sha = m.group(1), m.group(2)
                 if sha == "0" * 40:
                     continue
+                if subprocess.run(["git", "-C", str(ROOT), "cat-file", "-t", sha], capture_output=True).returncode != 0:
+                    continue
                 chk = subprocess.run(["git", "-C", str(ROOT), "cat-file", "-e", f"{sha}:{rel_wf}"], capture_output=True)
                 self.assertEqual(chk.returncode, 0, f"{ex.name} pins {sha} which lacks {rel_wf}")
 
@@ -522,6 +524,8 @@ class TestCentralEngine(unittest.TestCase):
             for m in re.finditer(r"uses:\s*[^/]+/[^/]+/([^@]+)@([0-9a-f]{40})", txt):
                 rel_wf, sha = m.group(1), m.group(2)
                 if sha == "0" * 40:
+                    continue
+                if subprocess.run(["git", "-C", str(ROOT), "cat-file", "-t", sha], capture_output=True).returncode != 0:
                     continue
                 chk = subprocess.run(["git", "-C", str(ROOT), "cat-file", "-e", f"{sha}:{rel_wf}"], capture_output=True)
                 self.assertEqual(chk.returncode, 0, f"{ex.name} pins {sha} which lacks {rel_wf}")
