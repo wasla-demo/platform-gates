@@ -129,6 +129,12 @@ jobs:
             bash -euo pipefail -c "$BUILD_CMD"
           fi
 
+      - name: Set up Node.js
+        if: steps.detect.outputs.stack == 'node'
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce  # v7.2.0
+        with:
+          node-version: ${{ inputs.node_version }}
+
       - name: Run Node.js / TypeScript (NestJS / Next.js) quality checks
         if: steps.detect.outputs.stack == 'node'
         env:
@@ -201,10 +207,14 @@ jobs:
           BUILD_CMD: ${{ inputs.build_cmd }}
         run: |
           set -euo pipefail
+          if [ -f "requirements.txt" ]; then
+            pip install -r requirements.txt
+          fi
           if [ -f "requirements-dev.txt" ]; then
             pip install -r requirements-dev.txt
-          elif [ -f "requirements.txt" ]; then
-            pip install -r requirements.txt
+          fi
+          if [ -f "pyproject.toml" ] && [ ! -f "requirements.txt" ]; then
+            pip install -e . || pip install .
           fi
           if [ -n "$LINT_CMD" ]; then
             bash -euo pipefail -c "$LINT_CMD"

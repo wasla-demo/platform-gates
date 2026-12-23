@@ -57,6 +57,7 @@ jobs:
           EVENT_ACTION: ${{ github.event.action }}
           LABEL_NAME: ${{ github.event.label.name }}
           PR_MERGED: ${{ github.event.pull_request.merged }}
+          PR_AUTHOR: ${{ github.event.pull_request.user.login }}
           ISSUE_NODE_ID: ${{ github.event.issue.node_id }}
           PR_NODE_ID: ${{ github.event.pull_request.node_id }}
           ACTOR: ${{ github.actor }}
@@ -96,7 +97,9 @@ jobs:
             case "$EVENT_ACTION" in
               opened|reopened)
                 target_status="$STATUS_IN_REVIEW"
-                case "${ACTOR:-}" in
+                author_login="${PR_AUTHOR:-${ACTOR:-}}"
+                case "$author_login" in
+                  dependabot\[bot\]|app/dependabot) owner_type="" ;;
                   *"[bot]") owner_type="AI Agent" ;;
                   *) owner_type="Human" ;;
                 esac
@@ -146,26 +149,30 @@ jobs:
             exit 0
           fi
 
-          status_field_id="$(printf '%s' "$meta_json" | jq -r ".data.${root_field}.projectV2.fields.nodes[] | select(.name == \"Status\") | .id // empty")"
-          status_opt_id="$(printf '%s' "$meta_json" | jq -r --arg opt "$target_status" ".data.${root_field}.projectV2.fields.nodes[] | select(.name == \"Status\") | .options[]? | select(.name == \$opt) | .id // empty")"
+          status_field_id="$(printf '%s' "$meta_json" | jq -r "[.data.${root_field}.projectV2.fields.nodes[] | select(.name == \"Status\") | .id] | first // empty")"
+          status_opt_id="$(printf '%s' "$meta_json" | jq -r --arg opt "$target_status" "[.data.${root_field}.projectV2.fields.nodes[] | select(.name == \"Status\") | .options[]? | select(.name == \$opt) | .id] | first // empty")"
 
+          updated_status="skipped (option '${target_status}' not found on board)"
           if [ -n "$status_field_id" ] && [ -n "$status_opt_id" ]; then
             # shellcheck disable=SC2016
             gh api graphql \
               -f query='mutation($project:ID!,$item:ID!,$field:ID!,$option:String!){updateProjectV2ItemFieldValue(input:{projectId:$project,itemId:$item,fieldId:$field,value:{singleSelectOptionId:$option}}){projectV2Item{id}}}' \
               -f project="$project_id" -f item="$item_id" -f field="$status_field_id" -f option="$status_opt_id" >/dev/null
+            updated_status="$target_status"
           fi
 
+          updated_owner=""
           if [ -n "$owner_type" ]; then
-            owner_field_id="$(printf '%s' "$meta_json" | jq -r ".data.${root_field}.projectV2.fields.nodes[] | select(.name == \"Owner Type\") | .id // empty")"
-            owner_opt_id="$(printf '%s' "$meta_json" | jq -r --arg opt "$owner_type" ".data.${root_field}.projectV2.fields.nodes[] | select(.name == \"Owner Type\") | .options[]? | select(.name == \$opt) | .id // empty")"
+            owner_field_id="$(printf '%s' "$meta_json" | jq -r "[.data.${root_field}.projectV2.fields.nodes[] | select(.name == \"Owner Type\") | .id] | first // empty")"
+            owner_opt_id="$(printf '%s' "$meta_json" | jq -r --arg opt "$owner_type" "[.data.${root_field}.projectV2.fields.nodes[] | select(.name == \"Owner Type\") | .options[]? | select(.name == \$opt) | .id] | first // empty")"
             if [ -n "$owner_field_id" ] && [ -n "$owner_opt_id" ]; then
               # shellcheck disable=SC2016
               gh api graphql \
                 -f query='mutation($project:ID!,$item:ID!,$field:ID!,$option:String!){updateProjectV2ItemFieldValue(input:{projectId:$project,itemId:$item,fieldId:$field,value:{singleSelectOptionId:$option}}){projectV2Item{id}}}' \
                 -f project="$project_id" -f item="$item_id" -f field="$owner_field_id" -f option="$owner_opt_id" >/dev/null
+              updated_owner="$owner_type"
             fi
           fi
 
           # shellcheck disable=SC2016
-          echo "Updated Project v2 item to Status='${target_status}'${owner_type:+ (Owner Type='${owner_type}')}." >> "$GITHUB_STEP_SUMMARY"
+          echo "Project v2 item Status='${updated_status}'${updated_owner:+ (Owner Type='${updated_owner}')}." >> "$GITHUB_STEP_SUMMARY"

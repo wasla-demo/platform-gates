@@ -15,7 +15,7 @@ permissions:
 
 jobs:
   deploy:
-    uses: ORG_NAME/platform-gates/.github/workflows/deploy-gate.yml@cf893719b2eb210a7b2baee7089bddc7375306cf
+    uses: ORG_NAME/platform-gates/.github/workflows/deploy-gate.yml@727b4dfe83c31a773ea5cf68d8da10b1e25a0473
     with:
       provider: aws
       environment: production

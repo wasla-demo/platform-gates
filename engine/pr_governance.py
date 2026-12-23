@@ -23,7 +23,7 @@ from typing import Any
 
 CONVENTIONAL_TITLE_RE = re.compile(
     r"^(feat|fix|chore|refactor|docs|test|ci|perf|security|build|revert)"
-    r"(\([a-z0-9._/-]+\))?!?: .{3,}$"
+    r"(\([A-Za-z0-9._/-]+\))?!?: .{3,}$"
 )
 REVERT_TITLE_RE = re.compile(r'^Revert ".+"$')
 BRANCH_NAME_RE = re.compile(
@@ -36,19 +36,29 @@ LINKED_ISSUE_RE = re.compile(
     re.IGNORECASE,
 )
 HTML_COMMENT_RE = re.compile(r"<!--.*?-->", re.DOTALL)
-TEST_FILE_RE = re.compile(r"(?:^|/)tests?/|(?:\.|_)(?:test|spec)\.[A-Za-z0-9]+$")
+TEST_FILE_RE = re.compile(
+    r"(?:^|/)tests?/|(?:\.|_)(?:test|spec)\.[A-Za-z0-9]+$|(?:^|/)test_[^/]+\.py$|(?:^|/)__tests__/"
+)
 
 # Tokens that silently disable security/lint/type checks or skip tests.
 SUPPRESSION_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("nosemgrep", re.compile(r"\bnosemgrep\b")),
     ("@ts-ignore", re.compile(r"@ts-ignore\b")),
     ("@ts-expect-error", re.compile(r"@ts-expect-error\b")),
+    ("@ts-nocheck", re.compile(r"@ts-nocheck\b")),
     ("eslint-disable", re.compile(r"\beslint-disable\b")),
+    ("gitleaks:allow", re.compile(r"gitleaks:allow\b")),
+    ("trivy:ignore", re.compile(r"trivy:ignore\b")),
+    ("zizmor: ignore", re.compile(r"zizmor:\s*ignore\b")),
     ("# noqa", re.compile(r"#\s*noqa\b")),
+    ("# nosec", re.compile(r"#\s*nosec\b")),
+    ("//nolint", re.compile(r"//\s*nolint\b")),
     ("# type: ignore", re.compile(r"#\s*type:\s*ignore\b")),
     ("#[allow(unsafe_code)]", re.compile(r"#\[allow\(\s*unsafe_code\s*\)\]")),
     ("pytest.mark.skip", re.compile(r"\bpytest\.mark\.skip\b")),
+    ("@unittest.skip", re.compile(r"@unittest\.skip\b")),
     ("test.skip(", re.compile(r"\btest\.skip\s*\(")),
+    ("test.only(", re.compile(r"\btest\.only\s*\(")),
     ("it.skip(", re.compile(r"\bit\.skip\s*\(")),
     ("describe.skip(", re.compile(r"\bdescribe\.skip\s*\(")),
     ("#[ignore]", re.compile(r"#\[ignore\]")),
@@ -57,9 +67,9 @@ SUPPRESSION_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
 DOC_SUFFIXES = (".md", ".rst", ".txt")
 EXEMPT_AUDIT_PATHS = ("engine/pr_governance.py", "tests/test_platform_gates.py")
 
-AREA_RULES: tuple[tuple[str, tuple[str, ...]], ...] = (
-    ("area/security", (".gates/", ".semgrep/", "codeowners", "security.md", "security-policy")),
-    ("area/ci-cd", (".github/workflows/", "dockerfile", "docker-compose", ".github/dependabot.yml")),
+AREA_RULES: tuple[tuple[str, tuple[str, ...], tuple[str, ...]], ...] = (
+    ("area/security", (".gates/", ".semgrep/", "codeowners", "security.md", "security-policy"), ()),
+    ("area/ci-cd", (".github/workflows/", "dockerfile", "docker-compose", ".github/dependabot.yml"), ()),
     (
         "area/deps",
         (
@@ -67,33 +77,36 @@ AREA_RULES: tuple[tuple[str, tuple[str, ...]], ...] = (
             "pnpm-lock.yaml",
             "yarn.lock",
             "cargo.lock",
-            "requirements",
             "pyproject.toml",
             "dependabot.yml",
+            "requirements.txt",
+            "requirements-dev.txt",
+            "requirements.in",
         ),
+        (),
     ),
-    ("area/database", ("migrations/", ".sql", "prisma/", "alembic/")),
-    ("area/frontend", ("next.config", ".tsx", ".jsx", ".css", ".scss", "templates/", "index.html")),
-    ("area/backend", (".rs", ".py", ".ts", ".go", ".mjs", ".cjs")),
+    ("area/database", ("migrations/", "prisma/", "alembic/"), (".sql",)),
+    ("area/frontend", ("next.config", "templates/", "index.html"), (".tsx", ".jsx", ".css", ".scss")),
+    ("area/backend", (), (".rs", ".py", ".ts", ".go", ".mjs", ".cjs")),
 )
 
 
 def _compute_size_label(total_lines: int, max_lines: int) -> str:
+    if total_lines > max_lines:
+        return "size/XL"
     if total_lines < 50:
         return "size/XS"
     if total_lines < 200:
         return "size/S"
     if total_lines < 500:
         return "size/M"
-    if total_lines <= max_lines:
-        return "size/L"
-    return "size/XL"
+    return "size/L"
 
 
 def _is_dependabot(author: str, head_ref: str) -> bool:
     lower_author = (author or "").strip().lower()
     lower_ref = (head_ref or "").strip().lower()
-    return lower_author in ("dependabot[bot]", "app/dependabot") or lower_ref.startswith("dependabot/")
+    return lower_author in ("dependabot[bot]", "app/dependabot") and lower_ref.startswith("dependabot/")
 
 
 def _is_audit_exempt(filename: str) -> bool:
@@ -108,10 +121,13 @@ def _detect_area_labels(files: list[dict[str, Any]]) -> list[str]:
     seen: set[str] = set()
     for f in files:
         fname = str(f.get("filename") or "").lower()
-        for label, tokens in AREA_RULES:
+        base = fname.rsplit("/", 1)[-1]
+        for label, tokens, suffixes in AREA_RULES:
             if label in seen:
                 continue
-            if any(tok in fname for tok in tokens):
+            token_hit = any((tok in fname if "/" in tok else base == tok or tok in base and "." not in tok) for tok in tokens)
+            suffix_hit = any(fname.endswith(suf) for suf in suffixes)
+            if token_hit or suffix_hit:
                 seen.add(label)
                 found.append(label)
     return found
@@ -215,7 +231,7 @@ def evaluate_pr(
         record("linked-issue", "Linked Issue (No Ticket, No Merge)", "skip", "Disabled by policy.")
     elif "override/no-issue" in label_set:
         record("linked-issue", "Linked Issue (No Ticket, No Merge)", "warn", "Overridden by `override/no-issue`.")
-    elif LINKED_ISSUE_RE.search(body or ""):
+    elif LINKED_ISSUE_RE.search(cleaned_body):
         record("linked-issue", "Linked Issue (No Ticket, No Merge)", "pass", "Found linked issue reference.")
     else:
         record(
@@ -322,7 +338,8 @@ def render_markdown_summary(result: dict[str, Any]) -> str:
     ]
     for chk in result["checks"]:
         icon = icon_map.get(chk["status"], "•")
-        lines.append(f"| {icon} `{chk['status']}` | **{chk['title']}** | {chk['detail']} |")
+        safe_detail = str(chk["detail"]).replace("|", "\\|")
+        lines.append(f"| {icon} `{chk['status']}` | **{chk['title']}** | {safe_detail} |")
     return "\n".join(lines) + "\n"
 
 

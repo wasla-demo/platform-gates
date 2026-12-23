@@ -18,6 +18,11 @@ on:
         type: string
         required: false
         default: .gates/security-policy.json
+      publish_sarif:
+        description: "Upload SARIF to GitHub Code Scanning (disable on Free private repos without GHAS)"
+        type: boolean
+        required: false
+        default: true
       pins_path:
         type: string
         required: false
@@ -50,7 +55,7 @@ jobs:
       run_code: true
       run_deps: true
       run_image: true
-      publish_sarif: true
+      publish_sarif: ${{ inputs.publish_sarif }}
       policy_path: ${{ inputs.policy_path }}
       pins_path: ${{ inputs.pins_path }}
       dockerfile_path: ${{ inputs.dockerfile_path }}

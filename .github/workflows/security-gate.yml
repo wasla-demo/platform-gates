@@ -184,6 +184,28 @@ jobs:
             exit "$status"
           fi
           echo "trufflehog exit $status; verified=$(grep -c '"Verified":true' "$RESULTS/trufflehog.jsonl" || true)"
+          # Redact raw secret material before uploading artifact.
+          python3 - "$RESULTS/trufflehog.jsonl" <<'PY'
+          import json, pathlib, sys
+          p = pathlib.Path(sys.argv[1])
+          if p.is_file():
+              out = []
+              for ln in p.read_text(encoding="utf-8", errors="replace").splitlines():
+                  if not ln.strip():
+                      continue
+                  try:
+                      obj = json.loads(ln)
+                      for k in ("Raw", "RawV2", "Redacted"):
+                          v = obj.get(k)
+                          if isinstance(v, str) and len(v) > 8:
+                              obj[k] = v[:2] + "...[REDACTED]..." + v[-2:]
+                          elif v:
+                              obj[k] = "[REDACTED]"
+                      out.append(json.dumps(obj))
+                  except json.JSONDecodeError:
+                      continue
+              p.write_text("\n".join(out) + ("\n" if out else ""), encoding="utf-8")
+          PY
 
       - name: Upload trufflehog artifact
         if: always()
@@ -191,6 +213,7 @@ jobs:
         with:
           name: scan-secrets-verified
           path: security-results/trufflehog.jsonl
+          retention-days: 7
           if-no-files-found: warn
 
   code:
@@ -564,7 +587,7 @@ jobs:
             -e HOME=/tmp \
             -e ZIZMOR_OFFLINE=1 \
             "$ZIZMOR_IMAGE" \
-            --offline --format=sarif .github/workflows \
+            --offline --no-exit-codes --format=sarif .github/workflows \
             > "$RESULTS/zizmor.sarif"
 
           status=0
@@ -711,8 +734,14 @@ jobs:
           if [ "$RUN_DEPS" = "true" ]; then args+=(--trivy scans/trivy.json); fi
           if [ "$RUN_IMAGE" = "true" ]; then args+=(--trivy-image scans/trivy-image.json); fi
 
+          set +e
           python3 .platform-gates/engine/policy.py "${args[@]}"
-          cat "$RESULTS/policy.md" >> "$GITHUB_STEP_SUMMARY"
+          pol_rc=$?
+          set -e
+          if [ -f "$RESULTS/policy.md" ]; then
+            cat "$RESULTS/policy.md" >> "$GITHUB_STEP_SUMMARY"
+          fi
+          exit "$pol_rc"
 
       - name: Upload policy decision
         if: always()
@@ -722,12 +751,13 @@ jobs:
           path: |
             security-results/policy.json
             security-results/policy.md
+          retention-days: 7
           if-no-files-found: warn
 
   publish:
     name: publish findings (SARIF)
     needs: [secrets, code, deps, image, workflows]
-    if: ${{ always() && inputs.publish_sarif }}
+    if: ${{ !cancelled() && inputs.publish_sarif }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -745,6 +775,7 @@ jobs:
 
       - name: Upload gitleaks SARIF
         if: hashFiles('sarif/gitleaks.sarif') != ''
+        continue-on-error: true
         uses: github/codeql-action/upload-sarif@536ab0cf61cdc964bbc218ac93b5274e7c297b2c  # v4.39.7
         with:
           sarif_file: sarif/gitleaks.sarif
@@ -752,6 +783,7 @@ jobs:
 
       - name: Upload semgrep SARIF
         if: hashFiles('sarif/semgrep.sarif') != ''
+        continue-on-error: true
         uses: github/codeql-action/upload-sarif@536ab0cf61cdc964bbc218ac93b5274e7c297b2c  # v4.39.7
         with:
           sarif_file: sarif/semgrep.sarif
@@ -759,6 +791,7 @@ jobs:
 
       - name: Upload trivy fs SARIF
         if: hashFiles('sarif/trivy.sarif') != ''
+        continue-on-error: true
         uses: github/codeql-action/upload-sarif@536ab0cf61cdc964bbc218ac93b5274e7c297b2c  # v4.39.7
         with:
           sarif_file: sarif/trivy.sarif
@@ -766,6 +799,7 @@ jobs:
 
       - name: Upload zizmor SARIF
         if: hashFiles('sarif/zizmor.sarif') != ''
+        continue-on-error: true
         uses: github/codeql-action/upload-sarif@536ab0cf61cdc964bbc218ac93b5274e7c297b2c  # v4.39.7
         with:
           sarif_file: sarif/zizmor.sarif
@@ -773,6 +807,7 @@ jobs:
 
       - name: Upload trivy image SARIF
         if: hashFiles('sarif/trivy-image.sarif') != ''
+        continue-on-error: true
         uses: github/codeql-action/upload-sarif@536ab0cf61cdc964bbc218ac93b5274e7c297b2c  # v4.39.7
         with:
           sarif_file: sarif/trivy-image.sarif

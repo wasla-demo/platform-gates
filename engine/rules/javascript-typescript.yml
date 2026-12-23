@@ -59,7 +59,7 @@ rules:
     - Cross-Site Scripting
 
 - id: js.security.audit.tls-reject-unauthorized-false
-  pattern: "{rejectUnauthorized: false}"
+  pattern: "{..., rejectUnauthorized: false, ...}"
   message: >-
     Detected disabled TLS certificate verification (rejectUnauthorized: false).
     This allows man-in-the-middle attacks.
@@ -115,7 +115,7 @@ rules:
     - Weak Cryptography
 
 - id: js.security.audit.cors-wildcard-credentials
-  pattern: "{origin: \"*\", credentials: true}"
+  pattern: "{..., origin: \"*\", ..., credentials: true, ...}"
   message: >-
     Detected CORS allowing wildcard origin '*' together with credentials: true.
     Restrict origin to an explicit allowlist of trusted domains.

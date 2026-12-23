@@ -14,7 +14,7 @@ jobs:
   tier-3:
     # Always pin a full 40-char commit SHA (never a floating branch or tag).
     # Tier 3 needs no secrets — omit the secrets block completely.
-    uses: wasla-demo/platform-gates/.github/workflows/tier-3.yml@090e543d141d368767fb324bb0043d32cb2b2e94
+    uses: ORG_NAME/platform-gates/.github/workflows/tier-3.yml@727b4dfe83c31a773ea5cf68d8da10b1e25a0473
     with:
-      gates_repo: wasla-demo/platform-gates
-      gates_ref: 090e543d141d368767fb324bb0043d32cb2b2e94
+      gates_repo: ORG_NAME/platform-gates
+      gates_ref: 727b4dfe83c31a773ea5cf68d8da10b1e25a0473

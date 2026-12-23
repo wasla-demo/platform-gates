@@ -16,7 +16,7 @@ permissions:
 
 jobs:
   project-sync:
-    uses: ORG_NAME/platform-gates/.github/workflows/project-sync.yml@f2a0c1d7f80151693f8e1be8eb5f18f6562de0a7
+    uses: ORG_NAME/platform-gates/.github/workflows/project-sync.yml@727b4dfe83c31a773ea5cf68d8da10b1e25a0473
     with:
       project_url: https://github.com/orgs/ORG_NAME/projects/1
     secrets:

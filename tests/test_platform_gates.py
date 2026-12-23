@@ -464,6 +464,72 @@ class TestCentralEngine(unittest.TestCase):
             for step in job_cfg.get("steps") or []:
                 self.assertNotIn("${{", step.get("run") or "", f"Template injection in {job_name}")
 
+    def test_audit_regressions_policy_pr_gov_deploy_and_examples(self) -> None:
+        import importlib.util
+
+        # 1. policy.classify() matches real prefixed Semgrep IDs & collapse() handles unknown severity
+        pspec = importlib.util.spec_from_file_location("pg_pol_reg", ROOT / "engine" / "policy.py")
+        assert pspec is not None and pspec.loader is not None
+        pmod = importlib.util.module_from_spec(pspec)
+        pspec.loader.exec_module(pmod)
+        self.assertEqual(pmod.classify("js.security.audit.sql-template-injection")[0], "code.sqli")
+        self.assertEqual(pmod.classify("rust.security.audit.sql-format-injection")[0], "code.sqli")
+        self.assertEqual(pmod.classify("src.platform-gates.engine.rules.tls-reject-unauthorized-false")[0], "code.tls-disabled")
+        collapsed = pmod.collapse([
+            {"tool": "trivy", "rule": "R1", "path": "a", "line": 1, "severity": "unknown", "verdict": "warn", "fingerprint": "fp1", "message": "m", "why": "w"},
+            {"tool": "semgrep", "rule": "R1", "path": "a", "line": 1, "severity": "high", "verdict": "warn", "fingerprint": "fp1", "message": "m", "why": "w"},
+        ])
+        self.assertEqual(collapsed[0]["severity"], "high")
+
+        # 2. pr_governance rejects dependabot branch spoofing & HTML-comment ticket bypass
+        gspec = importlib.util.spec_from_file_location("pg_gov_reg", ROOT / "engine" / "pr_governance.py")
+        assert gspec is not None and gspec.loader is not None
+        gmod = importlib.util.module_from_spec(gspec)
+        gspec.loader.exec_module(gmod)
+        spoof = gmod.evaluate_pr(
+            title="chore(deps): spoofed PR",
+            body="<!-- Closes #99 -->\nJust trying to skip checks without a real ticket.",
+            head_ref="dependabot/fake-bypass",
+            author="alice",
+            labels=[],
+            files=[{"filename": "src/app.py", "status": "modified", "additions": 10, "deletions": 0, "patch": "+x=1"}],
+        )
+        self.assertFalse(spoof["dependabot"])
+        self.assertFalse(spoof["passed"])
+
+        # 3. deploy-gate.yml probe-live depends on build-and-attest & ssh-docker has packages: read
+        dg = (WORKFLOWS_DIR / "deploy-gate.yml").read_text(encoding="utf-8")
+        probe_sec = dg.split("\n  probe-live:\n", 1)[1].split("\n  alert-on-failure:\n", 1)[0]
+        self.assertIn("- build-and-attest", probe_sec)
+        ssh_sec = dg.split("\n  deploy-ssh-docker:\n", 1)[1].split("\n  deploy-aws:\n", 1)[0]
+        self.assertIn("packages: read", ssh_sec)
+
+        # 4. Every tier caller example declares actions: read and pins a valid commit containing the file
+        for ex in sorted((ROOT / "examples").glob("caller-*.yml")):
+            txt = ex.read_text(encoding="utf-8")
+            if any(t in txt for t in ("tier-1.yml", "tier-2.yml", "tier-3.yml")):
+                self.assertIn("actions: read", txt, f"{ex.name} missing actions: read")
+            for m in re.finditer(r"uses:\s*[^/]+/[^/]+/([^@]+)@([0-9a-f]{40})", txt):
+                rel_wf, sha = m.group(1), m.group(2)
+                if sha == "0" * 40:
+                    continue
+                if subprocess.run(["git", "-C", str(ROOT), "cat-file", "-t", sha], capture_output=True).returncode != 0:
+                    continue
+                chk = subprocess.run(["git", "-C", str(ROOT), "cat-file", "-e", f"{sha}:{rel_wf}"], capture_output=True)
+                self.assertEqual(chk.returncode, 0, f"{ex.name} pins {sha} which lacks {rel_wf}")
+
+        # 5. All deploy examples pin a commit that contains deploy-gate.yml
+        for ex in sorted((ROOT / "examples").glob("deploy-*.yml")):
+            txt = ex.read_text(encoding="utf-8")
+            for m in re.finditer(r"uses:\s*[^/]+/[^/]+/([^@]+)@([0-9a-f]{40})", txt):
+                rel_wf, sha = m.group(1), m.group(2)
+                if sha == "0" * 40:
+                    continue
+                if subprocess.run(["git", "-C", str(ROOT), "cat-file", "-t", sha], capture_output=True).returncode != 0:
+                    continue
+                chk = subprocess.run(["git", "-C", str(ROOT), "cat-file", "-e", f"{sha}:{rel_wf}"], capture_output=True)
+                self.assertEqual(chk.returncode, 0, f"{ex.name} pins {sha} which lacks {rel_wf}")
+
 
 if __name__ == "__main__":
     unittest.main()

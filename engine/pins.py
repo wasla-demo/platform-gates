@@ -264,7 +264,7 @@ def bump(payload: dict, name: str, digest: str, today: dt.date | None = None) ->
         pin["pinned_on"] = today.isoformat()
         days = int(pin.get("validity_days", 30))
         pin["expires_on"] = (today + dt.timedelta(days=days)).isoformat()
-        (ROOT / ".gates" / "pins.json").write_text(
+        PIN_FILE.write_text(
             json.dumps(payload, indent=2) + "\n", encoding="utf-8"
         )
         return pin
