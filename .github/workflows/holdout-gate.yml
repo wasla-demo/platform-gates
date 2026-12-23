@@ -1,0 +1,160 @@
+name: holdout-gate
+
+# Reusable language-agnostic 2-job Docker HTTP Holdout Gate (workflow_call).
+# Security boundary:
+#   * build-image executes untrusted PR code/build scripts (Cargo build.rs, npm postinstall, etc.)
+#     with ZERO access to HOLDOUT_TOKEN.
+#   * run-holdout holds HOLDOUT_TOKEN, never executes caller repo source code, boots the built
+#     image (Rust, NestJS, Next.js, Node, Python, Go — anything speaking HTTP), waits for
+#     health_path, and runs the private acceptance suite against it over HTTP.
+
+on:
+  workflow_call:
+    inputs:
+      holdout_repo:
+        description: "Private holdout repository (owner/repo)"
+        type: string
+        required: true
+      dockerfile_path:
+        description: "Path to Dockerfile"
+        type: string
+        required: false
+        default: Dockerfile
+      docker_context:
+        description: "Docker build context directory"
+        type: string
+        required: false
+        default: "."
+      port:
+        description: "Container HTTP port"
+        type: string
+        required: false
+        default: "8000"
+      health_path:
+        description: "HTTP health check path"
+        type: string
+        required: false
+        default: "/health"
+      image_tag:
+        description: "Temporary local Docker image tag"
+        type: string
+        required: false
+        default: "df-holdout-target:gate"
+    secrets:
+      HOLDOUT_TOKEN:
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  build-image:
+    name: holdout / build image
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up docker buildx
+        uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f  # v3
+
+      - name: Build and save container image artifact
+        env:
+          DOCKERFILE_PATH: ${{ inputs.dockerfile_path }}
+          BUILD_DIR: ${{ inputs.docker_context }}
+          IMAGE_TAG: ${{ inputs.image_tag }}
+        run: |
+          set -euo pipefail
+          docker buildx build \
+            --load \
+            --file "$DOCKERFILE_PATH" \
+            --tag "$IMAGE_TAG" \
+            "$BUILD_DIR"
+          docker save "$IMAGE_TAG" | gzip -1 > holdout-gate-image.tar.gz
+          ls -lh holdout-gate-image.tar.gz
+
+      - name: Upload built image for isolated holdout job
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: holdout-gate-image
+          path: holdout-gate-image.tar.gz
+          retention-days: 1
+
+  run-holdout:
+    name: holdout / acceptance tests
+    needs: build-image
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Fail closed when HOLDOUT_TOKEN is missing
+        env:
+          TOKEN_CHECK: ${{ secrets.HOLDOUT_TOKEN }}
+        run: |
+          set -euo pipefail
+          if [ -z "${TOKEN_CHECK:-}" ]; then
+            echo "::error::HOLDOUT_TOKEN is not set; holdout gate fails closed."
+            exit 1
+          fi
+
+      - name: Check out private holdout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          repository: ${{ inputs.holdout_repo }}
+          token: ${{ secrets.HOLDOUT_TOKEN }}
+          path: .holdout
+          persist-credentials: false
+
+      - name: Download built container image
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
+        with:
+          name: holdout-gate-image
+
+      - name: Boot container and wait for health endpoint
+        env:
+          IMAGE_TAG: ${{ inputs.image_tag }}
+          APP_PORT: ${{ inputs.port }}
+          HEALTH_PATH: ${{ inputs.health_path }}
+        run: |
+          set -euo pipefail
+          gunzip -c holdout-gate-image.tar.gz | docker load
+          docker run -d \
+            --name df-holdout-container \
+            -p "${APP_PORT}:${APP_PORT}" \
+            "$IMAGE_TAG"
+          url="http://127.0.0.1:${APP_PORT}${HEALTH_PATH}"
+          for _ in $(seq 1 60); do
+            if curl -fsS "$url" >/dev/null; then
+              echo "Container healthy at $url"
+              exit 0
+            fi
+            sleep 1
+          done
+          echo "::error::Container did not answer $url within 60s"
+          docker logs df-holdout-container || true
+          exit 1
+
+      - name: Run private black-box holdout suite over HTTP
+        env:
+          APP_PORT: ${{ inputs.port }}
+        run: |
+          set -euo pipefail
+          export BASE_URL="http://127.0.0.1:${APP_PORT}"
+          cd .holdout
+          if [ -x "./run-holdout.sh" ]; then
+            ./run-holdout.sh
+          elif [ -f "package.json" ]; then
+            if [ -f "package-lock.json" ]; then npm ci; else npm install --no-audit --no-fund; fi
+            npm test
+          elif [ -d "tests" ]; then
+            if [ -f "requirements.txt" ]; then pip install -r requirements.txt; fi
+            pytest -q
+          else
+            echo "::error::No holdout runner found (expected run-holdout.sh, package.json, or tests/)."
+            exit 1
+          fi
+
+      - name: Tear down container
+        if: always()
+        run: docker rm -f df-holdout-container || true

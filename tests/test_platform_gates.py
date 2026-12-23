@@ -159,7 +159,7 @@ class TestCentralEngine(unittest.TestCase):
                 {
                     "DetectorName": "GitHub",
                     "Verified": True,
-                    "Raw": "ghp_fakeverifiedsecret000000000000000000",
+                    "Raw": "ghp_" + "fake0" * 8,
                     "SourceMetadata": {"Data": {"Git": {"file": "app/config.py", "line": 4}}},
                 }
             )
@@ -185,6 +185,60 @@ class TestCentralEngine(unittest.TestCase):
                 text=True,
             )
             self.assertEqual(blocked.returncode, 1, blocked.stdout + blocked.stderr)
+
+    def test_polyglot_semgrep_rulepacks_valid_and_cover_all_languages(self) -> None:
+        rules_dir = ROOT / "engine" / "rules"
+        files = sorted(rules_dir.glob("*.yml"))
+        self.assertGreaterEqual(len(files), 3)
+        langs_seen: set[str] = set()
+        rule_count = 0
+        for rf in files:
+            res = subprocess.run(
+                [
+                    "ruby",
+                    "-ryaml",
+                    "-rjson",
+                    "-e",
+                    "puts JSON.generate(YAML.load_file(ARGV[0]))",
+                    str(rf),
+                ],
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(res.returncode, 0, f"{rf.name}: {res.stderr}")
+            doc = json.loads(res.stdout)
+            rules = doc.get("rules") or []
+            self.assertGreater(len(rules), 0, f"{rf.name} has no rules")
+            for rule in rules:
+                for key in ("id", "message", "severity", "languages"):
+                    self.assertIn(key, rule, f"{rf.name}: rule missing {key}")
+                langs_seen.update(rule["languages"])
+                rule_count += 1
+        for required_lang in ("rust", "javascript", "typescript", "python", "dockerfile"):
+            self.assertIn(required_lang, langs_seen, f"Missing rule coverage for {required_lang}")
+        self.assertGreaterEqual(rule_count, 25)
+
+    def test_holdout_gate_keeps_token_out_of_build_job(self) -> None:
+        hg = (WORKFLOWS_DIR / "holdout-gate.yml").read_text(encoding="utf-8")
+        build_section = hg.split("\n  build-image:\n", 1)[1].split("\n  run-holdout:\n", 1)[0]
+        self.assertNotIn("HOLDOUT_TOKEN", build_section)
+        self.assertIn("HOLDOUT_TOKEN", hg.split("\n  run-holdout:\n", 1)[1])
+
+    def test_policy_maps_polyglot_categories(self) -> None:
+        import importlib.util
+
+        spec = importlib.util.spec_from_file_location("pg_policy", ROOT / "engine" / "policy.py")
+        assert spec is not None and spec.loader is not None
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        cats = dict((k, v) for k, v, _ in mod.CATEGORIES)
+        self.assertEqual(cats.get("sql-template-injection"), "code.sqli")
+        self.assertEqual(cats.get("sql-format-injection"), "code.sqli")
+        self.assertEqual(cats.get("tls-danger-accept-invalid-certs"), "code.tls-disabled")
+        self.assertEqual(cats.get("tls-reject-unauthorized-false"), "code.tls-disabled")
+        self.assertEqual(cats.get("child-process-exec"), "code.cmdi")
+        self.assertEqual(cats.get("command-shell-injection"), "code.cmdi")
+        self.assertEqual(cats.get("react-dangerously-set-innerhtml"), "code.xss")
 
 
 if __name__ == "__main__":

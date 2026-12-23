@@ -1,0 +1,29 @@
+name: dark-factory-nestjs
+
+# Example caller workflow for a NestJS / Node.js TypeScript API.
+# Pin the exact 40-char commit SHA of your organization's platform-gates repo.
+# Never use floating branch refs or inherit all repository secrets.
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+  security-events: write
+  pull-requests: read
+
+jobs:
+  quality:
+    uses: ORG_NAME/platform-gates/.github/workflows/quality-gate.yml@0b9d88ceeaca1f871e5532da6ec633160884928c
+    with:
+      stack: node
+
+  tier-1:
+    uses: ORG_NAME/platform-gates/.github/workflows/tier-1.yml@0b9d88ceeaca1f871e5532da6ec633160884928c
+    with:
+      gates_repo: ORG_NAME/platform-gates
+      gates_ref: 0b9d88ceeaca1f871e5532da6ec633160884928c
+    secrets:
+      DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
+      DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
