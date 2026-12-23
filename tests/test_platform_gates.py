@@ -314,6 +314,132 @@ class TestCentralEngine(unittest.TestCase):
                 f"{name} must pin deploy-gate.yml to a 40-char SHA",
             )
 
+    def test_pr_governance_engine_policies_and_overrides(self) -> None:
+        import importlib.util
+
+        spec = importlib.util.spec_from_file_location("pr_gov", ROOT / "engine" / "pr_governance.py")
+        assert spec is not None and spec.loader is not None
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+
+        # Clean AI PR passes and gets ai/generated + size/XS + area/backend
+        ok = mod.evaluate_pr(
+            title="feat(api): add health endpoint",
+            body="Summary: Adds /health JSON endpoint.\n\nCloses #42",
+            head_ref="ai/42-health-endpoint",
+            author="acme-df-coder[bot]",
+            labels=[],
+            files=[{"filename": "src/main.py", "status": "added", "additions": 20, "deletions": 2, "patch": "+def health():\n+    return {'ok': True}"}],
+        )
+        self.assertTrue(ok["passed"])
+        self.assertIn("ai/generated", ok["labels_to_add"])
+        self.assertIn("size/XS", ok["labels_to_add"])
+        self.assertIn("area/backend", ok["labels_to_add"])
+
+        # Bad title, bad branch, missing issue, empty description -> blocked
+        bad = mod.evaluate_pr(
+            title="update stuff",
+            body="<!-- template comment -->",
+            head_ref="patch1",
+            author="alice",
+            labels=[],
+            files=[],
+        )
+        self.assertFalse(bad["passed"])
+        failed_ids = {c["id"] for c in bad["checks"] if c["status"] == "fail"}
+        self.assertEqual(failed_ids, {"conventional-title", "branch-name", "linked-issue", "pr-description"})
+
+        # Missing issue passes with override/no-issue
+        ov_issue = mod.evaluate_pr(
+            title="fix: urgent typo correction",
+            body="Fixes a critical typo in production config output.",
+            head_ref="fix/typo",
+            author="alice",
+            labels=["override/no-issue"],
+            files=[{"filename": "app/main.py", "status": "modified", "additions": 1, "deletions": 1, "patch": "+x = 2"}],
+        )
+        self.assertTrue(ov_issue["passed"])
+
+        # Blast radius blocks >800 lines, override allows it
+        big_file = [{"filename": "src/big.ts", "status": "modified", "additions": 900, "deletions": 10, "patch": ""}]
+        big_blocked = mod.evaluate_pr(
+            title="feat: big change",
+            body="Implements major feature module cleanly. Closes #7",
+            head_ref="feat/big",
+            author="alice",
+            labels=[],
+            files=big_file,
+        )
+        self.assertFalse(big_blocked["passed"])
+        self.assertEqual(big_blocked["size_label"], "size/XL")
+        big_override = mod.evaluate_pr(
+            title="feat: big change",
+            body="Implements major feature module cleanly. Closes #7",
+            head_ref="feat/big",
+            author="alice",
+            labels=["override/allow-large-pr"],
+            files=big_file,
+        )
+        self.assertTrue(big_override["passed"])
+
+        # Anti-tamper blocks added suppression & deleted test file, override allows
+        bypass_token = "no" + "semgrep"
+        tamper = mod.evaluate_pr(
+            title="fix: quiet scanner",
+            body="Adjusts helper validation and keeps service green. Closes #9",
+            head_ref="fix/quiet",
+            author="acme-df-coder[bot]",
+            labels=[],
+            files=[
+                {"filename": "src/app.py", "status": "modified", "additions": 1, "deletions": 0, "patch": f"+eval(x)  # {bypass_token}"},
+                {"filename": "tests/test_auth.py", "status": "removed", "additions": 0, "deletions": 50, "patch": ""},
+            ],
+        )
+        self.assertFalse(tamper["passed"])
+        tamper_override = mod.evaluate_pr(
+            title="fix: quiet scanner",
+            body="Adjusts helper validation and keeps service green. Closes #9",
+            head_ref="fix/quiet",
+            author="acme-df-coder[bot]",
+            labels=["override/allow-suppression"],
+            files=[{"filename": "src/app.py", "status": "modified", "additions": 1, "deletions": 0, "patch": f"+eval(x)  # {bypass_token}"}],
+        )
+        self.assertTrue(tamper_override["passed"])
+
+        # Dependabot exempt from issue/size/description
+        dep = mod.evaluate_pr(
+            title="chore(deps): bump requests from 2.31 to 2.32",
+            body="",
+            head_ref="dependabot/pip/requests-2.32",
+            author="dependabot[bot]",
+            labels=[],
+            files=[{"filename": "requirements.txt", "status": "modified", "additions": 1, "deletions": 1, "patch": ""}],
+        )
+        self.assertTrue(dep["passed"])
+        self.assertTrue(dep["dependabot"])
+        self.assertIn("area/deps", dep["labels_to_add"])
+
+    def test_pr_governance_workflow_and_example_hardened(self) -> None:
+        wf_path = WORKFLOWS_DIR / "pr-governance-gate.yml"
+        ex_path = ROOT / "examples" / "caller-pr-governance.yml"
+        self.assertTrue(wf_path.is_file())
+        self.assertTrue(ex_path.is_file())
+        wf_text = wf_path.read_text(encoding="utf-8")
+        ex_text = ex_path.read_text(encoding="utf-8")
+        self.assertIn("persist-credentials: false", wf_text)
+        self.assertNotIn("secrets: inherit", wf_text)
+        self.assertRegex(ex_text, r"pr-governance-gate\.yml@[0-9a-f]{40}")
+        res = subprocess.run(
+            ["ruby", "-ryaml", "-rjson", "-e", "puts JSON.generate(YAML.load_file(ARGV[0]))", str(wf_path)],
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(res.returncode, 0, res.stderr)
+        doc = json.loads(res.stdout)
+        for job_name, job_cfg in (doc.get("jobs") or {}).items():
+            for step in job_cfg.get("steps") or []:
+                self.assertNotIn("${{", step.get("run") or "", f"Template injection in {job_name}")
+
 
 if __name__ == "__main__":
     unittest.main()
